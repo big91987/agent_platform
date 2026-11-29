@@ -118,15 +118,24 @@ class GitHubInstallTest(unittest.TestCase):
                     adapter.write_bytes(old)
             with self.assertRaisesRegex(ValueError, "legacy"):
                 install(root, "owner/repo", template="claude")
-            install(root, "owner/repo", upgrade=True)
+            install(root, "owner/repo", upgrade=True, runner_label="he-intake")
             with self.assertRaisesRegex(ValueError, "Harness adapter"):
-                install(root, "owner/repo", template="claude")
+                install(root, "owner/repo", template="claude", runner_label="he-intake")
             self.assertFalse(
                 (root / ".github/ISSUE_TEMPLATE/agent-platform-claude.yml").exists()
             )
             shutil.copyfile(source / adapter.name, adapter)
-            self.assertTrue(install(root, "owner/repo", template="claude"))
-            self.assertFalse(install(root, "owner/repo", template="claude"))
+            for template in ("sandbox", "claude"):
+                options = {"template": template, "runner_label": "he-intake"}
+                self.assertTrue(install(root, "owner/repo", **options))
+                self.assertFalse(install(root, "owner/repo", **options))
+            for suffix in ("entry", "sandbox-entry", "claude-entry"):
+                workflow = root / f".github/workflows/agent-platform-{suffix}.yml"
+                self.assertIn(
+                    "runs-on: [self-hosted, macOS, ARM64, 'he-intake']", workflow.read_text()
+                )
+            with self.assertRaisesRegex(ValueError, "Runner label"):
+                install(root, "owner/repo", runner_label="intake, he-full")
 
     def test_interrupted_first_install_resumes_without_manual_manifest(self):
         from unittest.mock import patch

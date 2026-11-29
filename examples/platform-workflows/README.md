@@ -292,7 +292,7 @@ python3 <platform-source>/examples/platform-workflows/install_github_entry.py \
   --project <project-repository> --repository <owner>/<repository>
 ```
 
-安装器把固定 Git 版本的 Example 与 Python SDK 复制到项目 `.harness/agent-platform/`，同时生成入口 YAML 和来源记录。将这些文件一起通过项目正常 PR 合入默认分支。Actions 使用仓库内脚本和 SDK，无需平台 checkout、AGENT_PLATFORM_WORKFLOW_ROOT 或本机 runner-venv。仓库 variables 保留 `AGENT_PLATFORM_WORKFLOW_CONFIG=<private-ci-config.json>`；私有配置及 Token 在 checkout 外维护，不提交进仓库。默认 Runner 标签是 self-hosted/macOS/ARM64/he-full，示例复制后应按项目的 Runner、网络和流程调整；入口 Runner 必须能访问平台 API。
+安装器把固定 Git 版本的 Example 与 Python SDK 复制到项目 `.harness/agent-platform/`，同时生成入口 YAML 和来源记录。将这些文件一起通过项目正常 PR 合入默认分支。Actions 使用仓库内脚本和 SDK，无需平台 checkout、AGENT_PLATFORM_WORKFLOW_ROOT 或本机 runner-venv。仓库 variables 保留 `AGENT_PLATFORM_WORKFLOW_CONFIG=<private-ci-config.json>`；私有配置及 Token 在 checkout 外维护，不提交进仓库。默认使用 self-hosted/macOS/ARM64/he-full。有专用 Issue 接入 Runner 时，在安装及后续升级时传入 `--runner-label he-intake` 等仓库已注册的标签。启用多个入口时先用同一标签升级 legacy 入口，再升级 sandbox 与 Claude 入口。入口 Runner 必须能访问平台 API。
 
 YAML 的标准升级使用原安装命令加 `--upgrade`；来源记录防止自动覆盖项目改动。已有 `.harness/agent-platform` 不会被安装器重写。工具包升级先用 `export.py --ref <source-commit> --destination <new-empty-directory>` 导出新版本，比较 `SOURCE.json` 和项目已有改动，经项目评审合入 Git；不能把临时维护源码路径重新塞进 Actions。导出只复制 Git 中的 SDK/Example 文件，拒绝链接与已有目的目录，不复制未提交的本机凭据、会话或生成工作区；Go示例的go.mod/go.sum随同复制，构建仍使用锁定依赖。SOURCE.json记录源commit和初始文件摘要，项目后续定制以项目Git提交为准。
 

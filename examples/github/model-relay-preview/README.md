@@ -20,7 +20,7 @@ python3 examples/github/model-relay-preview/install_workflow.py --project <model
 
 在仓库 Actions variables 配置安装器打印的 `MODEL_RELAY_PREVIEW_ROOT` 和 `MODEL_RELAY_PREVIEW_URL`。创建 `local-preview` Environment 并限制 `main`。私有仓库套餐可能不支持 Required reviewer；因此本 Workflow 不依赖该规则，`push main` 只准备，不执行部署。只有以仓库 Owner 身份通过 Actions 页面或正式 workflow_dispatch API 明确选择 `main` 并设置 `deploy=true`，才会执行切换。操作可以由用户本人或已有明确授权的维护者完成；自动化维护者应沿用已有授权，不额外要求用户重复点击。授权不改变 Owner 校验、main 限制、测试门禁或回执核验要求，也不将测试仓授权扩大到平台源仓。目标仓库还需能访问受信的同机自托管 Runner；已有可访问且满足标签的 Runner 可直接复用。若现有 Runner 只注册在另一个个人仓库，应先确认空闲、原仓库不再依赖它并取得所有者授权，再按 GitHub 官方流程从旧仓库注销、注册到目标仓库；标签相同不等于跨仓库共享。Runner 允许仓库 Workflow 在主机执行代码。Runner 需具有 `self-hosted`、`macOS`、`ARM64`、`he-full` 标签和上述构建工具，并能读取仓库。不能让普通 PR 分支取得部署权限。
 
-合并后 `push main` 自动准备：只接受当前远端 main 的完整 SHA。Workflow 在准备与手动切换作业中，把各自的 `github.token`（`contents: read`）仅交给可信控制器用于私有仓库 `git fetch` 和切换前的 main 复核；控制器随即移除令牌，不把它传入项目 `make verify`、构建或服务命令，也不依赖 Runner 的个人 Git 登录状态。在隔离工作树运行项目固定 `make verify` 并保存私有日志。准备通过后仍服务旧版。获授权的维护者在仓库 Actions → Deploy Model Relay locally → Run workflow 选择 `main`、勾选 `deploy`，或通过正式 workflow_dispatch API 提交同样的输入；新运行重新验证当前 main 后执行切换。部署时再次检查 main 未变化、计划与二进制摘要不变；若有新提交，旧计划拒绝切换。重复运行已部署 SHA 仍核对实际二进制、指针和 healthz 的版本/schema，成立后才跳过，不生成新版本。未勾选 `deploy` 的手动运行也只准备。
+获授权的仓库 Owner 在 Actions → Deploy Model Relay locally → Run workflow 选择 `main`、勾选 `deploy`，或通过正式 workflow_dispatch API 提交同样的输入。该次部署在隔离工作树验证当前 main 的完整 SHA，执行项目 `make verify`、构建并保存私有日志，随后切换至该版本。准备与切换作业把各自的 `github.token`（`contents: read`）交给受信控制器，用于私有仓库 `git fetch` 和切换前复核。控制器随即移除令牌，项目测试、构建和服务进程收不到该凭据。部署时再次检查 main、计划及二进制摘要，若 main 已变化则拒绝切换。重复运行已部署的 SHA 时，核对实际二进制、指针与 healthz 版本和 schema 后结束。合并不会触发部署工作流。手动运行时未勾选 `deploy`，验证和切换作业都会跳过。
 
 ### 隔离发布验收
 
@@ -61,7 +61,7 @@ python3 examples/github/model-relay-preview/tests/port_conflict.py \
 
 维护源回归可通过 `python3 -m unittest discover -s examples/github/model-relay-preview/tests -p '*_test.py' -v` 运行。它涵盖真实Git、子进程/超时/父进程死亡、安装器、契约漂移、旧协议和数据恢复夹具；测试里的launchctl及服务健康主要为隔离替身。必须另行验证真实新旧Go二进制、标准安装、原Actions的非空旧安装升级/失败恢复和部署后浏览器，不能据该回归称整条Pipeline通过。
 
-验收时分别核对：平台 Run 的 PR head → 获授权合并后的 main SHA → Actions 自动准备、显式触发部署与部署记录 → 部署根 `deployed.json` 的 SHA 与二进制摘要 → 固定 URL 的真实 `/healthz` 和管理页。临时手工服务、`make verify` 中的短命服务、草稿 PR 本身均不算部署成功。预览仅本机可访问；主机睡眠或退出登录后不可用。产品真实供应商联调独立标记。
+验收时分别核对：平台 Run 的 PR head → 获授权合并后的 main SHA → Actions 显式触发验证、构建和部署记录 → 部署根 `deployed.json` 的 SHA 与二进制摘要 → 固定 URL 的真实 `/healthz` 和管理页。临时手工服务、`make verify` 中的短命服务、草稿 PR 本身均不算部署成功。预览仅本机可访问；主机睡眠或退出登录后不可用。产品真实供应商联调独立标记。
 
 
 ### 真实 Go 与控制器联合回归

@@ -13,13 +13,37 @@ from export import export
 
 WORKFLOW = Path(".github/workflows/agent-platform-entry.yml")
 MANIFEST = Path(".github/agent-platform-entry-source.json")
+DEFAULT_RUNNER_LABEL = "he-full"
+TEMPLATE_FILES = {
+    "legacy": "github-entry.yml",
+    "sandbox": "sandbox-entry.yml",
+    "claude": "claude-entry.yml",
+}
 
 
 def digest(content):
     return hashlib.sha256(content).hexdigest()
 
 
-def install(project, repository, upgrade=False, template="legacy"):
+def render_workflow(template, runner_label):
+    if template not in TEMPLATE_FILES:
+        raise ValueError("Choose legacy, sandbox or claude Issue entry")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}", runner_label):
+        raise ValueError("Runner label must use letters, digits, hyphens or underscores")
+    source = Path(__file__).with_name(TEMPLATE_FILES[template]).read_bytes()
+    default = b"    runs-on: [self-hosted, macOS, ARM64, he-full]\n"
+    if source.count(default) != 1:
+        raise ValueError("Expected one Issue entry Runner selector")
+    if runner_label == DEFAULT_RUNNER_LABEL:
+        return source
+    return source.replace(
+        default, f"    runs-on: [self-hosted, macOS, ARM64, '{runner_label}']\n".encode()
+    )
+
+
+def install(
+    project, repository, upgrade=False, template="legacy", runner_label=DEFAULT_RUNNER_LABEL
+):
     project = project.resolve(strict=True)
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository):
         raise ValueError("repository must be owner/name")
@@ -32,19 +56,7 @@ def install(project, repository, upgrade=False, template="legacy"):
         f"git@github.com:{repository}.git",
     ):
         raise ValueError("Project origin does not match configured repository")
-    if template not in ("legacy", "sandbox", "claude"):
-        raise ValueError("Choose legacy, sandbox or claude Issue entry")
-    source = (
-        Path(__file__)
-        .with_name(
-            {
-                "legacy": "github-entry.yml",
-                "sandbox": "sandbox-entry.yml",
-                "claude": "claude-entry.yml",
-            }[template]
-        )
-        .read_bytes()
-    )
+    source = render_workflow(template, runner_label)
     workflow = (
         WORKFLOW
         if template == "legacy"
@@ -88,10 +100,11 @@ def install(project, repository, upgrade=False, template="legacy"):
         ) and (
             legacy.is_symlink()
             or not legacy.is_file()
-            or legacy.read_bytes()
-            != Path(__file__).with_name("github-entry.yml").read_bytes()
+            or legacy.read_bytes() != render_workflow("legacy", runner_label)
         ):
-            raise ValueError("Upgrade the managed legacy entry before enabling Claude")
+            raise ValueError(
+                "Upgrade the managed legacy entry with the same Runner label before enabling Claude"
+            )
     created = ensure_bundle(project)
     if template == "claude":
         bundle = project / ".harness/agent-platform/examples/platform-workflows"
@@ -182,12 +195,15 @@ def main():
     parser.add_argument("--repository", required=True)
     parser.add_argument("--upgrade", action="store_true")
     parser.add_argument(
-        "--template", choices=("legacy", "sandbox", "claude"), default="legacy"
+        "--template", choices=TEMPLATE_FILES, default="legacy"
     )
+    parser.add_argument("--runner-label", default=DEFAULT_RUNNER_LABEL)
     args = parser.parse_args()
     print(
         "Installed"
-        if install(args.project, args.repository, args.upgrade, args.template)
+        if install(
+            args.project, args.repository, args.upgrade, args.template, args.runner_label
+        )
         else "Unchanged"
     )
 
