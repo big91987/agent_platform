@@ -362,6 +362,10 @@ def main():
         help='Fixed project verification argv; e.g. ["make", "verify"]',
     )
     parser.add_argument(
+        "--quick-test-command-json",
+        help='Optional quick verification argv; e.g. ["make", "verify-quick"].',
+    )
+    parser.add_argument(
         "--test-timeout-seconds",
         type=int,
         default=900,
@@ -494,6 +498,12 @@ def main():
             )
     try:
         test_command = verification_command(args.test_command_json)
+        quick_command = (
+            verification_command(args.quick_test_command_json)
+            if args.quick_test_command_json else None
+        )
+        if quick_command is not None and quick_command == test_command:
+            raise ValueError("quick verification and full verification must use distinct commands")
         if not 1 <= args.test_timeout_seconds <= 1800:
             raise ValueError("test timeout must be 1–1800 seconds")
     except ValueError as error:
@@ -636,6 +646,15 @@ def main():
         "software-delivery" if args.template == "claude-delivery" else args.template
     )
     graph = json.loads((HERE / (graph_template + ".json")).read_text())
+    if quick_command is not None:
+        graph["input_choices"] = [{
+            "key": "test_scope",
+            "label": "测试范围",
+            "options": [
+                {"value": "full", "label": "全量"},
+                {"value": "quick", "label": "快速"},
+            ],
+        }]
     if args.template == "claude-delivery":
         from claude_profile import configure, review_connector
 
@@ -789,6 +808,8 @@ def main():
             )
         else:
             command = repository_command(role, args.repository, args.base, test_command)
+            if role == "tests" and quick_command is not None:
+                command += ["--quick-test-command", json.dumps(quick_command)]
             if role == "tests" and args.template == "claude-delivery":
                 command.append("--reuse-passed-tests")
             if role == "code_review":

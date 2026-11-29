@@ -657,6 +657,16 @@ class MaterialEntryTest(unittest.TestCase):
             with self.subTest(body=body), self.assertRaises(ValueError):
                 issue_parameters({"number": 7, "body": body}, "owner/repo")
 
+    def test_issue_form_freezes_explicit_test_scope(self):
+        from github_entry import issue_parameters
+
+        for label, value in (("快速", "quick"), ("全量", "full")):
+            issue = {"number": 7, "body": "### 测试范围\r\n\r\n" + label + "\r\n\r\n### 备注\r\n正常"}
+            self.assertEqual(issue_parameters(issue, "owner/repo")["test_scope"], value)
+        for body in ("### 测试范围\n\n中等", "### 测试范围\n\n快速\n\n### 测试范围\n\n全量"):
+            with self.assertRaises(ValueError):
+                issue_parameters({"number": 7, "body": body}, "owner/repo")
+
     def test_lost_response_freezes_material_with_original_issue(self):
         import json
         import tempfile

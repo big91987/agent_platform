@@ -221,3 +221,40 @@ func TestWorkflowWorkspaceIsReservedUntilRunCompletes(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestWorkflowStartInputChoicesAreFrozenAndValidated(t *testing.T) {
+	s := testStore(t)
+	c, w, _ := runFixture(t, s)
+	w.InputChoices = []WorkflowInputChoice{{
+		Key: "test_scope", Label: "测试范围",
+		Options: []WorkflowInputOption{{Value: "full", Label: "全量"}, {Value: "quick", Label: "快速"}},
+	}}
+	w, err := s.SaveWorkflow(c, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := WorkflowStart{WorkflowID: w.ID, Input: "验证", WorkspacePath: t.TempDir(), RequestID: "with-test-scope", Parameters: map[string]string{"issue_number": "12"}}
+	run, err := s.StartWorkflow(c, in)
+	if err != nil || run.Parameters["test_scope"] != "full" || run.Parameters["issue_number"] != "12" {
+		t.Fatalf("default and other parameters must survive start: %+v %v", run.Parameters, err)
+	}
+	w.InputChoices[0].Options = w.InputChoices[0].Options[1:]
+	if _, err = s.SaveWorkflow(c, w); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := s.StartWorkflow(c, in)
+	if err != nil || replay.ID != run.ID || replay.Parameters["test_scope"] != "full" {
+		t.Fatalf("deduplication must use frozen choices: %+v %v", replay.Parameters, err)
+	}
+	in.RequestID = "invalid-choice"
+	in.Parameters = map[string]string{"test_scope": "invalid"}
+	if _, err = s.StartWorkflow(c, in); err == nil {
+		t.Fatal("accepted an undeclared choice")
+	}
+	in.Parameters = map[string]string{"test_scope": "quick"}
+	in.WorkspacePath = t.TempDir()
+	selected, err := s.StartWorkflow(c, in)
+	if err != nil || selected.Parameters["test_scope"] != "quick" {
+		t.Fatalf("lost the explicit choice: %+v %v", selected.Parameters, err)
+	}
+}

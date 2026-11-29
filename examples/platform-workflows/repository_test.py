@@ -97,6 +97,35 @@ class RepositoryTest(unittest.TestCase):
         verify()
         self.assertEqual(record.read_text(), "xxx")
 
+    def test_verification_uses_only_the_requested_suite(self):
+        marker = self.root / "suites"
+
+        def command(suite):
+            return [sys.executable, "-c", "from pathlib import Path; p=Path("
+                    + repr(str(marker)) + "); p.open('a').write(" + repr(suite + "\n") + ")"]
+
+        self.run["parameters"] = {"test_scope": "quick"}
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream):
+            self.assertEqual(repo.run_tests(self.workspace, self.run, command("full"),
+                                            reuse_pass=True, quick_command=command("quick")), 0)
+        self.assertEqual(json.loads(stream.getvalue().splitlines()[0])["test_scope"], "quick")
+        self.run["previous_results"] = [{
+            "seq": 1, "node_id": "tests", "status": "completed",
+            "result": {"route": "next"},
+            "connector_receipt": {"kind": "command", "exit_code": 0,
+                                  "log": {"truncated": False}, "output": stream.getvalue()},
+        }]
+        self.run["parameters"] = {}
+        with contextlib.redirect_stdout(io.StringIO()) as stream:
+            self.assertEqual(repo.run_tests(self.workspace, self.run, command("full"),
+                                            reuse_pass=True, quick_command=command("quick")), 0)
+        self.assertEqual(json.loads(stream.getvalue().splitlines()[0])["mode"], "executed")
+        self.assertEqual(marker.read_text(), "quick\nfull\n")
+        self.run["parameters"] = {"test_scope": "quick"}
+        with self.assertRaises(ValueError):
+            repo.run_tests(self.workspace, self.run, command("full"))
+
     def test_prepare_and_publish_preserve_main_and_reject_wrong_branch(self):
         repo.prepare(self.workspace, self.run, "main")
         (self.workspace / "feature.txt").write_text("implemented\n")

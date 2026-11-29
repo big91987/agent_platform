@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"regexp"
@@ -29,7 +30,45 @@ type Workflow struct {
 	Nodes           []WorkflowNode `json:"nodes"`
 	Edges           []WorkflowEdge `json:"edges"`
 	Updated         string         `json:"updated_at"`
+
+	InputChoices []WorkflowInputChoice `json:"input_choices,omitempty"`
 }
+type WorkflowInputChoice struct {
+	Key     string                `json:"key"`
+	Label   string                `json:"label"`
+	Options []WorkflowInputOption `json:"options"`
+}
+type WorkflowInputOption struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
+}
+
+func (w Workflow) startParameters(values map[string]string) (map[string]string, error) {
+	if len(w.InputChoices) == 0 {
+		return values, nil
+	}
+	result := maps.Clone(values)
+	if result == nil {
+		result = make(map[string]string)
+	}
+	for _, choice := range w.InputChoices {
+		value, provided := result[choice.Key]
+		if !provided {
+			result[choice.Key] = choice.Options[0].Value
+			continue
+		}
+		if !slices.ContainsFunc(choice.Options, func(option WorkflowInputOption) bool {
+			return option.Value == value
+		}) {
+			return nil, fmt.Errorf("invalid choice for workflow parameter %s", choice.Key)
+		}
+	}
+	if len(result) > 32 {
+		return nil, errors.New("too many workflow parameters")
+	}
+	return result, nil
+}
+
 type HandoffParameters struct {
 	Enabled      bool            `json:"enabled"`
 	Schema       json.RawMessage `json:"schema,omitempty"`
@@ -74,6 +113,26 @@ var workflowKey = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,63}$`)
 
 func validateWorkflow(w Workflow) error {
 	w.projectRuleEdges()
+	if len(w.InputChoices) > 8 {
+		return errors.New("too many workflow input choices")
+	}
+	keys := make(map[string]bool)
+	for _, choice := range w.InputChoices {
+		if len(choice.Key) > 64 || !envName.MatchString(choice.Key) || keys[choice.Key] ||
+			strings.TrimSpace(choice.Label) == "" || len(choice.Label) > 160 ||
+			len(choice.Options) == 0 || len(choice.Options) > 12 {
+			return errors.New("invalid workflow input choice")
+		}
+		keys[choice.Key] = true
+		values := make(map[string]bool)
+		for _, option := range choice.Options {
+			if !workflowKey.MatchString(option.Value) || values[option.Value] ||
+				strings.TrimSpace(option.Label) == "" || len(option.Label) > 160 {
+				return fmt.Errorf("invalid option for workflow parameter %s", choice.Key)
+			}
+			values[option.Value] = true
+		}
+	}
 	if w.Environment != "" && w.Environment != "opensandbox" {
 		return errors.New("unsupported workflow environment")
 	}

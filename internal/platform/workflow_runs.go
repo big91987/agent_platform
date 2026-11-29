@@ -399,6 +399,10 @@ func (s *Store) StartWorkflow(c Caller, in WorkflowStart) (WorkflowRun, error) {
 			if err != nil {
 				return zero, err
 			}
+			in.Parameters, err = previous.Definition.startParameters(in.Parameters)
+			if err != nil {
+				return zero, err
+			}
 			fingerprint, _ := json.Marshal(in)
 			if hash != hashText(string(fingerprint)) {
 				return zero, ErrConflict
@@ -436,6 +440,10 @@ func (s *Store) StartWorkflow(c Caller, in WorkflowStart) (WorkflowRun, error) {
 		return zero, e
 	}
 	in.WorkspacePath = path
+	in.Parameters, e = w.startParameters(in.Parameters)
+	if e != nil {
+		return zero, e
+	}
 	fingerprint, _ := json.Marshal(in)
 	if w.Environment == "opensandbox" {
 		if s.sandbox == nil {

@@ -165,3 +165,20 @@ test('execution details show recorded directory and variable sources without res
  assert.match(html,/\/workspace\/services\/api/);assert.match(html,/APP_ENV · 节点配置/);assert.match(html,/TOKEN · 引用 PROJECT_TOKEN/);assert.match(html,/WORKFLOW_INPUT_FILE · 运行输入文件/);
  ctx.node.execution.mode='mcp';assert.doesNotMatch(vm.runInContext('workflowExecutionLocationHTML(run,step,node)',ctx),/\/workspace/);
 });
+
+test('start dialog submits a configured choice through the existing parameters field',async()=>{
+ const form={},fields={'#wf-start-form':form,'#wf-task':{value:'task'},'#wf-workspace':{value:'/work'},'#wf-input-test_scope':{value:'quick'},'#dialog':{close(){}}};
+ let html,req;
+ const ctx=vm.createContext({
+  w:{id:'wf',name:'研发',revision:1,entry:'start',start_nodes:[],nodes:[],input_choices:[{key:'test_scope',label:'测试范围',options:[{value:'full',label:'全量'},{value:'quick',label:'快速'}]}]},
+  $:id=>fields[id],esc:x=>String(x),dialog:value=>{html=value},go(){},toast:error=>{throw Error(error)},
+  api:async(path,method,data)=>{req={path,method,data};return {id:'run'}},
+  platformInputs:{body:(key,args)=>args,accepted(){}}
+ });
+ vm.runInContext(fs.readFileSync(__dirname+'/workflow-runs.js','utf8'),ctx);
+ await vm.runInContext('startWorkflowDialog(w)',ctx);
+ assert.match(html,/测试范围/);
+ assert.match(html,/<option value="quick">快速<\/option>/);
+ await form.onsubmit({submitter:{},preventDefault(){}});
+ assert.equal(req.data.parameters.test_scope,'quick');
+});

@@ -586,7 +586,14 @@ def previous_regression(run, digest):
     return None
 
 
-def run_tests(workspace, run, command, base="main", *, reuse_pass=False):
+def run_tests(workspace, run, command, base="main", *, reuse_pass=False, quick_command=None):
+    scope = (run.get("parameters") or {}).get("test_scope", "full")
+    if scope not in ("quick", "full"):
+        raise ValueError("Test scope must be quick or full")
+    if scope == "quick":
+        if quick_command is None:
+            raise ValueError("This workflow has no configured quick test suite")
+        command = quick_command
     verify_material(workspace, run)
     if (
         not isinstance(command, list)
@@ -617,10 +624,13 @@ def run_tests(workspace, run, command, base="main", *, reuse_pass=False):
         print(json.dumps({
             "fixed_test_input": digest,
             "mode": "reused" if original else "executed",
+            **({"test_scope": scope} if quick_command is not None else {}),
             **({"original_seq": original} if original else {}),
         }), flush=True)
         if original:
             return 0
+    elif quick_command is not None:
+        print(json.dumps({"test_scope": scope, "mode": "executed"}), flush=True)
     if conflicts:
         branch = branch_for(run)
         if (
@@ -672,6 +682,7 @@ def main():
     parser.add_argument("--task-docs", action="store_true")
     parser.add_argument("--materials", action="store_true")
     parser.add_argument("--test-command")
+    parser.add_argument("--quick-test-command")
     parser.add_argument("--reuse-passed-tests", action="store_true")
     parser.add_argument("--trellis-executable")
     parser.add_argument("--trellis-version")
@@ -715,6 +726,7 @@ def main():
             run_tests(
                 workspace, run, json.loads(args.test_command), args.base,
                 reuse_pass=args.reuse_passed_tests,
+                quick_command=json.loads(args.quick_test_command) if args.quick_test_command else None,
             )
         )
     result = (
