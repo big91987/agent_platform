@@ -36,13 +36,31 @@ def git(root, *args):
     )
 
 
+def candidate_paths(root, env=None):
+    def paths(*args):
+        return set(subprocess.check_output(
+            ["git", "-C", str(root), "ls-files", "-z", *args],
+            env=env, timeout=60,
+        ).split(b"\0")) - {b""}
+
+    tracked = paths("--cached")
+    untracked = paths("--others", "--exclude-standard")
+    # Platform command exports are local evidence. Already tracked paths
+    # retain normal source semantics, even if their names match an export.
+    untracked = {
+        name for name in untracked
+        if not re.fullmatch(rb"workflow-output/[a-f0-9]{32}/command-[1-9][0-9]*[.]log", name)
+    }
+    return sorted(
+        name for name in tracked | untracked
+        if name != b"harness-output" and not name.startswith(b"harness-output/")
+    )
+
+
 def candidate_snapshot(root=Path(".")):
-    files = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
     inventory = {}
-    for raw in sorted(set(files.split(b"\0")) - {b""}):
+    for raw in candidate_paths(root):
         name = os.fsdecode(raw)
-        if name.startswith("harness-output/"):
-            continue
         file = root / name
         if file.is_symlink():
             data = ("symlink:" + os.readlink(file)).encode()
@@ -184,27 +202,7 @@ def run_tool(arguments, destination, *, llm=False, timeout=120):
 def stage_candidate(root, env=None):
     # Literal NUL-separated paths preserve unusual filenames and tracked deletions.
     env = {**(os.environ if env is None else env), "GIT_LITERAL_PATHSPECS": "1"}
-    names = subprocess.check_output(
-        [
-            "git",
-            "-C",
-            str(root),
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ],
-        env=env,
-        timeout=60,
-    )
-    selected = [
-        name
-        for name in names.split(b"\0")
-        if name
-        and name != b"harness-output"
-        and not name.startswith(b"harness-output/")
-    ]
+    selected = candidate_paths(root, env)
     if selected:
         subprocess.run(
             [

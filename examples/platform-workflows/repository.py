@@ -287,16 +287,15 @@ def prepare_trellis(workspace, executable, version):
 
 def check_publish_files(workspace, exclude_runtime=False):
     # Inspect what git add --all would include, including currently staged files.
-    names = (
-        subprocess.check_output(
+    if exclude_runtime:
+        from architecture_review import load_candidate_runtime
+
+        names = [os.fsdecode(path) for path in load_candidate_runtime().candidate_paths(workspace)]
+    else:
+        names = subprocess.check_output(
             ["git", "-C", str(workspace), "ls-files", "-co", "--exclude-standard", "-z"]
-        )
-        .decode()
-        .split("\0")
-    )
+        ).decode().split("\0")
     for name in set(filter(None, names)):
-        if exclude_runtime and Path(name).is_relative_to("harness-output"):
-            continue
         file = workspace / name
         if not file.exists():
             continue

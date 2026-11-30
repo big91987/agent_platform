@@ -211,6 +211,30 @@ class ReviewResultTest(unittest.TestCase):
 
 
 class CandidateAndDelegateTest(unittest.TestCase):
+    def test_local_command_export_does_not_change_reviewed_tree(self):
+        import tempfile
+        from pathlib import Path
+
+        from runtime import candidate_commit, git
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            git(root, "init", "-q")
+            directory = "workflow-output/" + "a" * 32
+            tracked = directory + "/command-1.log"
+            export = directory + "/command-28.log"
+            (root / directory).mkdir(parents=True)
+            (root / tracked).write_text("versioned fixture")
+            git(root, "add", tracked)
+            git(root, "-c", "user.name=fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "base")
+            before = candidate_snapshot(root)
+            (root / export).write_text("private platform log")
+            candidate = candidate_commit(root)
+            self.assertEqual(candidate_snapshot(root), before)
+            self.assertEqual(git(root, "ls-tree", "-r", "--name-only", candidate), (tracked + "\n").encode())
+            (root / tracked).write_text("modified versioned fixture")
+            self.assertNotEqual(candidate_snapshot(root), before)
+
     def test_candidate_commit_keeps_original_head_index_and_changed_file(self):
         import subprocess
         import tempfile
