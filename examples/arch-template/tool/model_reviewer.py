@@ -17,7 +17,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def review(bundle, url, token, model):
+def review(bundle, url, token, model, *, reasoning_effort=None):
     if not url.startswith(("https://", "http://")) or not token or not model:
         raise ValueError("model URL, credential reference and model must be configured")
     payload = dict(
@@ -32,6 +32,8 @@ def review(bundle, url, token, model):
             dict(role="user", content=json.dumps(bundle, ensure_ascii=False)),
         ],
     )
+    if reasoning_effort is not None:
+        payload["reasoning_effort"] = reasoning_effort
     request = urllib.request.Request(
         url,
         data=json.dumps(payload).encode(),
@@ -54,7 +56,11 @@ def review(bundle, url, token, model):
     if len(raw) > 2_000_000:
         raise ValueError("model response exceeds 2 MB")
     response = json.loads(raw)
-    content = response["choices"][0]["message"]["content"]
+    choice = response["choices"][0]
+    expected_finish = ("stop",) if reasoning_effort is not None else (None, "stop")
+    if choice.get("finish_reason") not in expected_finish:
+        raise ValueError("model review response did not finish")
+    content = choice["message"]["content"]
     if not isinstance(content, str):
         raise ValueError("model did not return text JSON")
     result = json.loads(content)

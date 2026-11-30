@@ -570,6 +570,7 @@ def incremental_review(arch, checkout, output, candidate_git, base):
         "model_called": report["model_called"],
         "baseline_findings": counts["existing"],
         "regressions": regressions,
+        "advisories": counts["advisory"],
         "unresolved": int(bool(error)),
     }
     if error:

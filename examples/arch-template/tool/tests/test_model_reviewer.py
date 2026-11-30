@@ -31,6 +31,7 @@ class ModelTransportTests(unittest.TestCase):
                 response = {
                     "choices": [
                         {
+                            "finish_reason": "stop",
                             "message": {
                                 "content": json.dumps(
                                     dict(
@@ -65,10 +66,12 @@ class ModelTransportTests(unittest.TestCase):
             f"http://127.0.0.1:{server.server_port}/v1/chat/completions",
             "fixture-token",
             "fixture-model",
+            reasoning_effort="none",
         )
         self.assertEqual(result["snapshot"], "abc")
         self.assertEqual(captured[0][0], "Bearer fixture-token")
         self.assertEqual(captured[0][1]["model"], "fixture-model")
+        self.assertEqual(captured[0][1]["reasoning_effort"], "none")
         self.assertEqual(
             json.loads(captured[0][1]["messages"][1]["content"])["sources"],
             {"a.go": "package a"},
@@ -83,6 +86,7 @@ class ModelTransportTests(unittest.TestCase):
                 "fixture-token",
                 "fixture-model",
             )
+        self.assertNotIn("reasoning_effort", captured[1][1])
 
     def test_redirect_never_forwards_model_credentials(self):
         module_path = Path(__file__).resolve().parents[1] / "model_reviewer.py"
