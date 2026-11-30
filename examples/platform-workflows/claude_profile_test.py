@@ -301,6 +301,36 @@ class ClaudeProfileTest(unittest.TestCase):
             self.assertEqual(clean["regressions"], 0)
             self.assertTrue(clean["baseline_input_identical"])
 
+            # A changed input requires a second review in a fresh baseline worktree.
+            inspect = arch / "inspect_project.py"
+            original_inspect = inspect.read_text()
+            bundle = arch / "archcheck.py"
+            original_bundle = bundle.read_text()
+            load_snapshot = (
+                "review_input = " + repr(review_input) + "\n"
+                "import sys, os\nos.chdir(sys.argv[sys.argv.index('--root') + 1])\n"
+                "review_input['sources']['app.py'] = Path('app.py').read_text()\n"
+            )
+            bundle.write_text("import json\nfrom pathlib import Path\n" + load_snapshot + "print(json.dumps(review_input))\n")
+            inspect.write_text(original_inspect.replace(
+                "folder = Path('harness-output/architecture')\n",
+                load_snapshot + "folder = Path('harness-output/architecture')\n",
+            ).replace(
+                "(attempt / 'review-input.json').write_text(" + repr(json.dumps(review_input)) + ")\n",
+                "(attempt / 'review-input.json').write_text(json.dumps(review_input))\n",
+            ))
+            changed_args = args[:-1] + [tree_digest(arch)]
+            changed = subprocess.run(
+                changed_args, input=json.dumps(context), cwd=work, capture_output=True, text=True,
+            )
+            checked = json.loads(changed.stdout)
+            self.assertEqual(changed.returncode, 0, checked)
+            self.assertFalse(checked["baseline_input_identical"])
+            self.assertEqual(checked["baseline_findings"], 1)
+            self.assertTrue((work / "harness-output/architecture-baseline.json").is_file())
+            inspect.write_text(original_inspect)
+            bundle.write_text(original_bundle)
+
             # With the same exact review input, invalid references can prevent
             # cataloguing old model findings without introducing a candidate delta.
             fake = arch / "inspect_project.py"

@@ -271,7 +271,7 @@ def inspect_architecture(arch, checkout, output):
     arch_exit_code = 2
     errors = []
     arch_output = output / "architecture"
-    arch_output.mkdir(exist_ok=True)
+    arch_output.mkdir(parents=True, exist_ok=True)
     env = {
         k: v
         for k, v in os.environ.items()
