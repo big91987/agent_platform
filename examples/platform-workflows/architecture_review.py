@@ -342,13 +342,20 @@ def compare_review(arch, checkout, output, candidate_git, base, report, *, citat
         if os.path.lexists(baseline_output):
             baseline_output.rename(baseline.parent / "tracked-baseline-output")
         code, baseline_report, errors = inspect_architecture(arch, baseline, baseline_output)
-        if (errors or baseline_report.get("git_head") != base
-                or baseline_report.get("snapshot") != baseline_input["snapshot"]
-                or decision(code, baseline_report.get("model_review", {}).get("status"), True) == 20):
-            raise ValueError("Architecture baseline review is incomplete")
         (output / "architecture-baseline.json").write_text(
             json.dumps(baseline_report, ensure_ascii=False, indent=2) + "\n"
         )
+        head_matches = baseline_report.get("git_head") == base
+        input_matches = baseline_report.get("snapshot") == baseline_input["snapshot"]
+        status = baseline_report.get("model_review", {}).get("status")
+        if errors or not head_matches or not input_matches or decision(code, status, True) == 20:
+            if status not in ("findings", "no_findings", "incomplete", "not_run"):
+                status = "unavailable"
+            raise ValueError(
+                "Architecture baseline review is incomplete "
+                f"(exit={code}, status={status}, head_matches={head_matches}, "
+                f"input_matches={input_matches}, execution_error={bool(errors)})"
+            )
 
     # A rejected model response is kept in the architecture report. Only
     # compare static findings when the entire model input is provably unchanged.

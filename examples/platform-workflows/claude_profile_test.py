@@ -328,6 +328,29 @@ class ClaudeProfileTest(unittest.TestCase):
             self.assertFalse(checked["baseline_input_identical"])
             self.assertEqual(checked["baseline_findings"], 1)
             self.assertTrue((work / "harness-output/architecture-baseline.json").is_file())
+            # Keep failed baseline evidence available for diagnosis without
+            # classifying the candidate or handing it to QA.
+            inspect.write_text(inspect.read_text().replace(
+                "raise SystemExit(1)\n",
+                "if Path('app.py').read_text() == 'initial':\n"
+                "    path = folder / 'latest-report.json'\n"
+                "    report = json.loads(path.read_text())\n"
+                "    report['model_review'] = {'status': 'incomplete'}\n"
+                "    path.write_text(json.dumps(report))\n"
+                "    raise SystemExit(2)\n"
+                "raise SystemExit(1)\n",
+            ))
+            command = args[:-1] + [tree_digest(arch)]
+            failed = subprocess.run(
+                command, input=json.dumps(context), cwd=work,
+                capture_output=True, text=True,
+            )
+            receipt = json.loads(failed.stdout)
+            self.assertEqual(failed.returncode, 20, receipt)
+            retained = json.loads((work / "harness-output/architecture-baseline.json").read_text())
+            self.assertEqual(retained["git_head"], base)
+            self.assertEqual(retained["model_review"]["status"], "incomplete")
+            self.assertIn("status=incomplete", receipt["errors"][0])
             inspect.write_text(original_inspect)
             bundle.write_text(original_bundle)
 
