@@ -17,9 +17,6 @@ from collections import Counter
 from contextlib import chdir, contextmanager
 from pathlib import Path
 
-from asset_snapshot import tree_digest, verify_arch_parsers
-
-
 def decision(arch_code, model_status, unchanged):
     if (
         not unchanged
@@ -245,6 +242,8 @@ def expose_artifacts(workspace_fd, output):
 
 
 def review(args, candidate_git, workspace, private):
+    from asset_snapshot import tree_digest, verify_arch_parsers
+
     arch = args.arch_tool_root.resolve(strict=True)
     if tree_digest(arch) != args.arch_digest:
         raise ValueError("Installed architecture tool differs from its recorded digest")
@@ -275,7 +274,6 @@ def review(args, candidate_git, workspace, private):
 
 
 def inspect_architecture(arch, checkout, output):
-    arch_exit_code = 2
     errors = []
     arch_output = output / "architecture"
     arch_output.mkdir(parents=True, exist_ok=True)
@@ -284,6 +282,7 @@ def inspect_architecture(arch, checkout, output):
         for k, v in os.environ.items()
         if k not in ("GH_TOKEN", "GITHUB_TOKEN") and not k.startswith("OCR_LLM_")
     }
+    reviewer = [sys.executable, "-I", str(arch / "model_reviewer.py")]
     command = [
         sys.executable,
         "-I",
@@ -293,7 +292,7 @@ def inspect_architecture(arch, checkout, output):
         "--output",
         arch_output.relative_to(checkout).as_posix(),
         "--review-command",
-        json.dumps([sys.executable, "-I", str(arch / "model_reviewer.py")]),
+        json.dumps(reviewer),
     ]
     for key in (
         "CODE_REVIEW_URL",
@@ -305,29 +304,85 @@ def inspect_architecture(arch, checkout, output):
     ):
         if key in env:
             command += ["--pass-env", key]
-    try:
-        with (
-            (arch_output / "stdout.log").open("wb") as stdout,
-            (arch_output / "stderr.log").open("wb") as stderr,
-        ):
-            arch_exit_code = subprocess.run(
-                command, env=env, stdout=stdout, stderr=stderr, timeout=900
-            ).returncode
-    except (OSError, subprocess.SubprocessError) as exc:
-        errors.append("archcheck incomplete: " + type(exc).__name__)
-    report = {}
-    try:
-        report = json.loads((arch_output / "latest-report.json").read_text())
-    except (OSError, ValueError):
-        pass
+
+    def inspect(argv):
+        arch_exit_code = 2
+        try:
+            with (
+                (arch_output / "stdout.log").open("ab") as stdout,
+                (arch_output / "stderr.log").open("ab") as stderr,
+            ):
+                arch_exit_code = subprocess.run(
+                    argv, env=env, stdout=stdout, stderr=stderr, timeout=900
+                ).returncode
+        except (OSError, subprocess.SubprocessError) as exc:
+            errors.append("archcheck incomplete: " + type(exc).__name__)
+        try:
+            report = json.loads((arch_output / "latest-report.json").read_text())
+        except (OSError, ValueError):
+            report = {}
+        return arch_exit_code, report
+
+    arch_exit_code, report = inspect(command)
+    # A structurally inconsistent model response can be corrected without
+    # bypassing the same source, coverage and citation validation.
+    problems = report.get("errors", [])
+    responses = list(arch_output.glob("*/model-result.json"))
+    if arch_exit_code == 2 and len(responses) == 1 and len(problems) == 1 and (
+        problems[0] in {
+            "findings must reference their deviating checks",
+            "deviating checks must be explained by findings",
+        } or str(problems[0]).startswith("evidence quotation must match one exact unique span: ")
+    ):
+        prior = responses[0]
+        correction = [
+            sys.executable, "-I", "-B", str(Path(__file__).resolve()),
+            "--correct-review", str(arch), str(prior), problems[0],
+        ]
+        revised = command.copy()
+        revised[revised.index("--review-command") + 1] = json.dumps(correction)
+        arch_exit_code, report = inspect(revised)
     return arch_exit_code, report, errors
+
+
+def correct_review(arch, prior, problem):
+    bundle = json.load(sys.stdin)
+    original = json.loads(prior.with_name("review-input.json").read_text())
+    if bundle != original:
+        raise ValueError("Architecture inputs changed during response correction")
+    bundle["response_correction"] = {
+        "validation_error": problem,
+        "previous_response": json.loads(prior.read_text()),
+        "instructions": (
+            "Correct the validation error against the exact same source, then return the complete response. "
+            "The union of finding check names must equal exactly the checks marked deviation. "
+            "A finding may reference only checks marked deviation. Reconcile the evidence before changing either. "
+            "Every evidence quotation must be verbatim and unique within its cited file. "
+            "Keep coverage and evidence requirements intact. Do not introduce unsupported findings."
+        ),
+    }
+    if len(json.dumps(bundle).encode()) > 2_000_000:
+        raise ValueError("Architecture response correction exceeds input limit")
+    spec = importlib.util.spec_from_file_location("architecture_model_reviewer", arch / "model_reviewer.py")
+    transport = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(transport)
+    try:
+        result = transport.review(
+            bundle, os.environ["CODE_REVIEW_URL"],
+            os.environ["CODE_REVIEW_TOKEN"], os.environ["CODE_REVIEW_MODEL"],
+        )
+    except (ValueError, KeyError, TypeError, IndexError, OSError):
+        print("Architecture response correction failed", file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
 
 
 
 def compare_model_deltas(arch, checkout, output, candidate_git, base, rows, baseline_report):
     pending = {
         index: row for index, row in enumerate(rows)
-        if row["kind"] == "model" and row["disposition"] in ("unresolved", "new_or_extended")
+        if row["kind"] == "model" and row["disposition"] != "existing"
     }
     if not pending:
         return
@@ -341,7 +396,8 @@ def compare_model_deltas(arch, checkout, output, candidate_git, base, rows, base
         "instructions": (
             "Compare candidate findings to verified baseline findings using the supplied source diff. "
             "Do not treat a newly quoted line or a new module as a regression by itself. "
-            "Use existing only when the same underlying problem and severity is already present and the diff does not causally aggravate it. "
+            "Use existing only when the same underlying problem and material impact were already present and the diff does not causally aggravate it. "
+            "Different severity labels in the reports do not alone establish worsened impact. "
             "Use new_or_extended or worsened only when a specific added or removed source line causes the problem or extends its impact. "
             "Use unresolved if the evidence is insufficient. Matching shared checks alone does not show the same problem. "
             "If reports cite different wording around the same code, compare their actual responsibility, affected files and impact. "
@@ -387,9 +443,6 @@ def compare_model_deltas(arch, checkout, output, candidate_git, base, rows, base
             if (type(match) is not int or not 0 <= match < len(baseline)
                     or not set(baseline[match]["checks"]).intersection(pending[i]["finding"]["checks"])):
                 raise ValueError("Architecture difference verdict lacks a matching baseline finding")
-        severity = {"low": 1, "medium": 2, "high": 3}
-        if disposition == "existing" and severity[pending[i]["finding"]["severity"]] > severity[baseline[match]["severity"]]:
-            raise ValueError("Higher severity cannot be classified as existing")
         if disposition in ("new_or_extended", "worsened") and cause not in changed_lines:
             raise ValueError("Regression verdict lacks a cited changed source line")
         decided[i] = record
@@ -402,10 +455,10 @@ def compare_model_deltas(arch, checkout, output, candidate_git, base, rows, base
 
 
 def compare_review(arch, checkout, output, candidate_git, base, report, *, citations_incomplete=False):
-    inputs = list((output / "architecture").glob("*/review-input.json"))
-    if len(inputs) != 1:
-        raise ValueError("Expected one candidate architecture input")
-    candidate_input = json.loads(inputs[0].read_text())
+    inputs = [json.loads(path.read_text()) for path in (output / "architecture").glob("*/review-input.json")]
+    if not inputs or any(item != inputs[0] for item in inputs):
+        raise ValueError("Expected unchanged candidate architecture input")
+    candidate_input = inputs[0]
     if candidate_input["snapshot"] != report["snapshot"]:
         raise ValueError("Architecture report does not belong to the candidate input")
 
@@ -468,6 +521,8 @@ def compare_review(arch, checkout, output, candidate_git, base, report, *, citat
 
 
 def run_archcheck(args, candidate_git, arch, output, workspace, base, before, candidate):
+    from asset_snapshot import tree_digest, verify_arch_parsers
+
     checkout = Path.cwd()
     frozen = candidate_git.candidate_snapshot()
     arch_exit_code, report, errors = inspect_architecture(arch, checkout, output)
@@ -498,6 +553,8 @@ def run_archcheck(args, candidate_git, arch, output, workspace, base, before, ca
                 code = 20
             else:
                 code = 0
+    if code == 20 and not errors:
+        errors.extend(problem for problem in problems if isinstance(problem, str))
 
     after = candidate_git.candidate_commit(workspace)
     unchanged = (
@@ -528,6 +585,8 @@ def run_archcheck(args, candidate_git, arch, output, workspace, base, before, ca
 
 
 def main():
+    if len(sys.argv) == 5 and sys.argv[1] == "--correct-review":
+        return correct_review(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch-tool-root", type=Path, required=True)
     parser.add_argument("--arch-digest", required=True)

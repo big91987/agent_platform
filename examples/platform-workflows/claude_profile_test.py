@@ -4,7 +4,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 from pathlib import Path
 from unittest.mock import patch
 
@@ -115,6 +114,32 @@ class ClaudeProfileTest(unittest.TestCase):
         ):
             with self.subTest(args=args):
                 self.assertEqual(decision(*args), 20)
+
+    def test_architecture_inspection_corrects_only_one_invalid_response(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / "harness-output"
+            attempts = []
+            problem = "findings must reference their deviating checks"
+
+            def inspect(argv, **_):
+                attempts.append(json.loads(argv[argv.index("--review-command") + 1]))
+                archive = output / "architecture"
+                attempt = archive / str(len(attempts))
+                attempt.mkdir()
+                (attempt / "model-result.json").write_text("{}")
+                (archive / "latest-report.json").write_text(json.dumps({"errors": [problem]}))
+                return subprocess.CompletedProcess(argv, 2)
+
+            with patch.object(architecture_review.subprocess, "run", side_effect=inspect):
+                code, report, _ = architecture_review.inspect_architecture(root, root, output)
+            self.assertEqual((code, report["errors"]), (2, [problem]))
+            self.assertEqual(len(attempts), 2)
+            self.assertEqual(attempts[1][-4:], [
+                "--correct-review", str(root),
+                str(output / "architecture/1/model-result.json"), problem,
+            ])
+            self.assertTrue((output / "architecture/1/model-result.json").is_file())
 
     def test_review_feedback_reworks_on_findings_regardless_of_prior_rework(self):
         with tempfile.TemporaryDirectory() as directory:
