@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -331,7 +332,7 @@ func (x *Claude) Execute(ctx context.Context, c Conversation, m Message, onEvent
 	}
 	return x.run(ctx, c, m, workspace, home, id, args, env, skills, onEvent)
 }
-func (x *Claude) run(ctx context.Context, c Conversation, m Message, workspace, home, id string, args, env, skills []string, onEvent func([]byte) error) error {
+func (x *Claude) run(ctx context.Context, c Conversation, m Message, workspace, home, id string, args, env, skills []string, onEvent func([]byte) error) (runErr error) {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	nonce := "agent-platform-run-" + newID()
@@ -399,6 +400,16 @@ func (x *Claude) run(ctx context.Context, c Conversation, m Message, workspace, 
 	scanner.Buffer(make([]byte, 65536), 16*1024*1024)
 	initialized, started, result := false, false, false
 	redact := claudeRedactor(c.Snapshot, env, home)
+	diagnostics := claudeDiagnostics{
+		logger: slog.With("conversation_id", c.ID, "message_id", m.ID, "native_session_id", id,
+			"provider_host", claudeProviderHost(env, redact), "proxy_configured", claudeProxyConfigured(env)),
+		redact: redact,
+	}
+	defer func() {
+		if !diagnostics.submitted.IsZero() {
+			diagnostics.finish(ctx.Err(), runErr)
+		}
+	}()
 	// Only redact exported content. The scheduler and approval router consume
 	// the exact envelope fields, tool names and native identifiers.
 	payload := func(raw json.RawMessage) json.RawMessage {
@@ -433,6 +444,7 @@ func (x *Claude) run(ctx context.Context, c Conversation, m Message, workspace, 
 				return err
 			}
 			started = true
+			diagnostics.submitted = time.Now()
 			if err = enc.Encode(map[string]any{"type": "user", "client_composed": true, "session_id": id, "message": map[string]any{"role": "user", "content": m.Content}}); err != nil {
 				return err
 			}
@@ -479,6 +491,7 @@ func (x *Claude) run(ctx context.Context, c Conversation, m Message, workspace, 
 		if (session != "" && session != id) || ((kind == "assistant" || kind == "result") && session == "") {
 			return errors.New("Claude native session identity changed")
 		}
+		diagnostics.event(kind, event)
 		native := payload(raw)
 		if err = emit(map[string]any{"type": "claude." + kind, "native": native}); err != nil {
 			return err

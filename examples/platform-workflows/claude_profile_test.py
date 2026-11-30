@@ -392,6 +392,10 @@ class ClaudeProfileTest(unittest.TestCase):
                         result=dict(route="next", artifacts=[name]),
                     )
                 )
+            log = directory + "/smoke.log"
+            contents = b"scope=quick\r\nresult=passed\r\n"
+            (work / log).write_bytes(contents)
+            run["previous_results"][-2]["result"]["artifacts"].append(log)
             repository = str(Path(__file__).with_name("repository.py").resolve())
             precheck = [os.sys.executable, repository, "check-reviewed"]
             (work / "unexpected.py").write_text("pass")
@@ -433,6 +437,12 @@ class ClaudeProfileTest(unittest.TestCase):
             self.assertNotIn(b"harness-output/excluded", names)
             self.assertIn(os.fsencode(directory + "/qa.md"), names)
             self.assertIn(os.fsencode(directory + "/pr.md"), names)
+            self.assertEqual(
+                subprocess.check_output(
+                    ["git", "-C", str(remote), "show", branch + ":" + log]
+                ),
+                contents,
+            )
 
     def test_role_flow_requires_tests_reviews_qa_and_delivery_gate(self):
         graph = json.loads(
@@ -521,7 +531,7 @@ class ClaudeProfileTest(unittest.TestCase):
             candidate = git(root, "write-tree")
             run = {"run_id": "a" * 32, "previous_results": []}
             directory = task_docs(run)
-            evidence = directory + "/evidence.html"
+            evidence = directory + "/evidence.log"
             pr = directory + "/pr.md"
             review = {
                 "node_id": "code_review",
@@ -616,9 +626,9 @@ class ClaudeProfileTest(unittest.TestCase):
             with self.assertRaisesRegex(ReviewedSourceChanged, "app.py"):
                 verify_reviewed_tree(root, run, git(root, "write-tree"))
             source.chmod(0o644)
-            (root / directory / "unlisted.json").write_text("{}")
+            (root / directory / "unlisted.log").write_text("{}")
             git(root, "add", "--all")
-            with self.assertRaisesRegex(ReviewedSourceChanged, "unlisted.json"):
+            with self.assertRaisesRegex(ReviewedSourceChanged, "unlisted.log"):
                 verify_reviewed_tree(root, run, git(root, "write-tree"))
 
     def test_install_retains_asset_versions_and_detects_local_drift(self):

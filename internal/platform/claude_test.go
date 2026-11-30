@@ -1,11 +1,13 @@
 package platform
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -609,5 +611,81 @@ echo '{"type":"result","session_id":"native-thread-id","subtype":"success"}'
 	if !started || !projected || !approval.Privileged || approval.Tool != "Read" ||
 		len(approval.Arguments) != 1 || approval.Arguments["[redacted]"] != "[redacted]" {
 		t.Fatal("typed lifecycle, presentation or approval fields did not survive payload redaction")
+	}
+}
+
+func TestClaudeAPIDiagnostics(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "native")
+	script := `#!/bin/sh
+read -r init
+echo '{"type":"control_response","response":{"request_id":"initialize","subtype":"success"}}'
+read -r msg
+echo '{"type":"system","subtype":"init","model":"fixture-kimi"}'
+echo '{"type":"system","subtype":"api_retry","error":"overloaded","error_status":503,"attempt":1,"max_retries":2,"retry_delay_ms":500}'
+echo '{"type":"assistant","session_id":"native-session","error":"server_error","request_id":"req_fixture_503","message":{"content":[{"type":"text","text":"API Error: 503 fixture-response-body"}]}}'
+echo '{"type":"assistant","session_id":"native-session","error":"connection_error","request_id":"fixture-secret-token","message":{"content":[{"type":"text","text":"ECONNRESET fixture-response-body"}]}}'
+echo '{"type":"result","session_id":"native-session","subtype":"success","is_error":true,"duration_ms":700,"duration_api_ms":0}'
+`
+	if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	env := []string{"ANTHROPIC_BASE_URL=https://user:pass@api.example.test/private-path?query=private", "ANTHROPIC_AUTH_TOKEN=fixture-secret-token"}
+	x := Claude{Binary: binary}
+	err := x.run(context.Background(), Conversation{ID: "qa-id"}, Message{ID: 72, Content: "fixture-prompt-text"}, root, root, "native-session", nil, env, nil, func([]byte) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "failed turn") {
+		t.Fatalf("unexpected turn result: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("got %d log events, want retry, two errors and a turn summary", len(lines))
+	}
+	for _, fragment := range []string{"fixture-secret-token", "fixture-response-body", "fixture-prompt-text", "private-path", "user:pass", "query="} {
+		if strings.Contains(logs.String(), fragment) {
+			t.Fatalf("diagnostics expose %q", fragment)
+		}
+	}
+	for i, want := range []map[string]any{
+		{"msg": "claude_api_retry", "http_status": float64(503), "attempt": float64(1), "retry_delay_ms": float64(500), "error_kind": "overloaded"},
+		{"msg": "claude_api_error", "http_status": float64(503), "request_id": "req_fixture_503"},
+		{"msg": "claude_api_error", "http_status": nil, "request_id": nil, "network_error": "ECONNRESET"},
+		{"msg": "claude_turn_diagnostics", "outcome": "failed", "first_model_message_ms": nil, "native_api_duration_ms": float64(0), "native_duration_ms": float64(700), "observed_api_retries": float64(1)},
+	} {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(lines[i]), &record); err != nil {
+			t.Fatal(err)
+		}
+		want["provider_host"] = "api.example.test"
+		want["message_id"] = float64(72)
+		want["model"] = "fixture-kimi"
+		for name, value := range want {
+			if record[name] != value {
+				t.Errorf("event %d %s = %v, want %v", i, name, record[name], value)
+			}
+		}
+		if i == 3 {
+			if elapsed, ok := record["turn_wall_ms"].(float64); !ok || elapsed < 0 {
+				t.Errorf("missing turn wall clock: %v", record["turn_wall_ms"])
+			}
+		}
+	}
+}
+
+func TestClaudeDiagnosticsTextLogShowsNumericTimings(t *testing.T) {
+	var output bytes.Buffer
+	first, elapsed, api := int64(250), int64(300), int64(0)
+	d := claudeDiagnostics{
+		logger:    slog.New(slog.NewTextHandler(&output, nil)),
+		submitted: time.Now(), first: &first, duration: &elapsed, apiTime: &api,
+	}
+	d.finish(nil, nil)
+	for _, field := range []string{" first_model_message_ms=250", " native_duration_ms=300", " native_api_duration_ms=0"} {
+		if !strings.Contains(output.String(), field) {
+			t.Fatalf("missing %q: %s", field, output.String())
+		}
 	}
 }

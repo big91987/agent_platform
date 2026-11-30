@@ -415,6 +415,7 @@ def verify_reviewed_tree(workspace, run, tree):
         ".json",
         ".csv",
         ".txt",
+        ".log",
         ".html",
         ".png",
         ".jpg",
