@@ -89,6 +89,10 @@ class RepositoryTest(unittest.TestCase):
                 receipt = json.loads(verify().splitlines()[0])
                 self.assertEqual(receipt.get("original_seq"), 3)
                 self.assertEqual(record.read_text(), "x")
+        review_evidence = docs / "development" / "review-evidence-round.md"
+        review_evidence.write_text("Compared candidate and baseline")
+        self.assertEqual(json.loads(verify().splitlines()[0])["original_seq"], 3)
+        self.assertEqual(record.read_text(), "x")
         (self.workspace / "README.md").write_text("Different input")
         verify()
         self.assertEqual(record.read_text(), "xx")

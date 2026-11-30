@@ -425,6 +425,10 @@ func (e *WorkflowEngine) Stop(c Caller, id string, seq int) error {
 // Return requires a stopped or completed run. Completed history is immutable;
 // explicit review feedback starts a new execution only after workspace reacquisition.
 func (e *WorkflowEngine) Return(c Caller, id string, seq int, target, reason string, limits ...int) error {
+	return e.returnRun(c, id, seq, target, reason, nil, limits...)
+}
+
+func (e *WorkflowEngine) returnRun(c Caller, id string, seq int, target, reason string, revisions map[string]int64, limits ...int) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	r, err := e.store.WorkflowRun(c, id)
@@ -457,7 +461,10 @@ func (e *WorkflowEngine) Return(c Caller, id string, seq int, target, reason str
 		}
 		newLimit = limits[0]
 	}
-	requireCurrentGrant := r.Status == "completed" || limitFailure || newLimit != r.executionLimit()
+	if len(revisions) > 0 && (!c.Admin || r.Status != "stopped" || r.Definition.Environment == "opensandbox") {
+		return ErrForbidden
+	}
+	requireCurrentGrant := r.Status == "completed" || limitFailure || newLimit != r.executionLimit() || len(revisions) > 0
 	var owner Caller
 	if requireCurrentGrant {
 		owner, err = e.store.workflowCaller(r)
@@ -499,6 +506,13 @@ func (e *WorkflowEngine) Return(c Caller, id string, seq int, target, reason str
 	}
 	if current.Seq != seq || current.Status != r.Status {
 		return ErrConflict
+	}
+	if len(revisions) > 0 {
+		note, err := pinCommandRevisions(tx, current, owner, revisions)
+		if err != nil {
+			return err
+		}
+		reason = fmt.Sprintf("管理员 %s 更新后续命令版本 %s；%s", c.Username, note, reason)
 	}
 	if newLimit != current.executionLimit() {
 		if _, err = tx.Exec(`INSERT INTO workflow_run_limits(run_id,max_steps) VALUES(?,?) ON CONFLICT(run_id) DO UPDATE SET max_steps=excluded.max_steps`, id, newLimit); err != nil {

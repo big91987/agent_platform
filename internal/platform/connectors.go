@@ -45,27 +45,31 @@ type ConnectorInput struct {
 	IssueNumber    int    `json:"issue_number,omitempty"`
 }
 type ConnectorReceipt struct {
-	Cwd            string                `json:"cwd,omitempty"`
-	EnvNames       []string              `json:"env_names,omitempty"`
-	RetrySafe      bool                  `json:"retry_safe,omitempty"`
-	Result         json.RawMessage       `json:"structured_result,omitempty"`
-	ResultError    string                `json:"result_error,omitempty"`
-	Sandbox        *SandboxCommandResult `json:"sandbox,omitempty"`
-	MCP            *mcp.CallToolResult   `json:"mcp,omitempty"`
-	TimeoutSeconds int                   `json:"timeout_seconds,omitempty"`
-	Log            *ConnectorLogInfo     `json:"log,omitempty"`
-	Kind           string                `json:"kind"`
-	URL            string                `json:"url,omitempty"`
-	Number         int                   `json:"number,omitempty"`
-	HeadSHA        string                `json:"head_sha,omitempty"`
-	ExitCode       *int                  `json:"exit_code,omitempty"`
-	Output         string                `json:"output,omitempty"`
-	Recovered      bool                  `json:"recovered,omitempty"`
+	CommandRevision int64                 `json:"command_revision,omitempty"`
+	Cwd             string                `json:"cwd,omitempty"`
+	EnvNames        []string              `json:"env_names,omitempty"`
+	RetrySafe       bool                  `json:"retry_safe,omitempty"`
+	Result          json.RawMessage       `json:"structured_result,omitempty"`
+	ResultError     string                `json:"result_error,omitempty"`
+	Sandbox         *SandboxCommandResult `json:"sandbox,omitempty"`
+	MCP             *mcp.CallToolResult   `json:"mcp,omitempty"`
+	TimeoutSeconds  int                   `json:"timeout_seconds,omitempty"`
+	Log             *ConnectorLogInfo     `json:"log,omitempty"`
+	Kind            string                `json:"kind"`
+	URL             string                `json:"url,omitempty"`
+	Number          int                   `json:"number,omitempty"`
+	HeadSHA         string                `json:"head_sha,omitempty"`
+	ExitCode        *int                  `json:"exit_code,omitempty"`
+	Output          string                `json:"output,omitempty"`
+	Recovered       bool                  `json:"recovered,omitempty"`
 }
 
 func (s *Store) initConnectors() error {
 	_, err := s.DB.Exec(`CREATE TABLE IF NOT EXISTS connectors(id TEXT PRIMARY KEY,revision INTEGER NOT NULL,definition TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS workflow_run_connectors(run_id TEXT NOT NULL REFERENCES workflow_runs(id),connector_id TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(run_id,connector_id));
+ CREATE TABLE IF NOT EXISTS workflow_run_command_revisions(
+ run_id TEXT NOT NULL REFERENCES workflow_runs(id), seq INTEGER NOT NULL, connector_id TEXT NOT NULL,
+ definition TEXT NOT NULL, PRIMARY KEY(run_id,seq,connector_id));
  CREATE TABLE IF NOT EXISTS workflow_connector_actions(run_id TEXT NOT NULL REFERENCES workflow_runs(id),seq INTEGER NOT NULL,request TEXT NOT NULL,receipt TEXT NOT NULL DEFAULT '',error TEXT NOT NULL DEFAULT '',PRIMARY KEY(run_id,seq));`)
 	if err != nil {
 		return err

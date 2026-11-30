@@ -576,3 +576,62 @@ func TestConnectorPullRequestReworkRefusesClosedChangedAndUnknown(t *testing.T) 
 		})
 	}
 }
+
+func TestStoppedRunCanPinCompatibleCommandRevision(t *testing.T) {
+	s := testStore(t)
+	dir := t.TempDir()
+	oldScript := filepath.Join(dir, "old", "check.sh")
+	newScript := filepath.Join(dir, "new", "check.sh")
+	for path, body := range map[string]string{oldScript: "printf old; exit 20\n", newScript: "printf new\n"} {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owner, connector, workflow, workspace := connectorFixture(t, s, Connector{
+		Name: "verify", Kind: "command", Enabled: true, Executable: "/bin/sh", Args: []string{oldScript}, TimeoutSeconds: 5,
+	})
+	run, err := s.StartWorkflow(owner, WorkflowStart{WorkflowID: workflow.ID, Input: "verify", WorkspacePath: workspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := NewWorkflowEngine(s, nil, "")
+	failed := waitConnectorRun(t, engine, run.ID, "failed")
+	if err = engine.Stop(owner, run.ID, failed.Seq); err != nil {
+		t.Fatal(err)
+	}
+	stopped := waitConnectorRun(t, engine, run.ID, "stopped")
+	connector.Args = []string{newScript, "--different-policy"}
+	incompatible, err := s.SaveConnector(owner, connector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revisions := map[string]int64{connector.ID: incompatible.Revision}
+	if err := engine.returnRun(owner, run.ID, stopped.Seq, "call", "upgrade", revisions); err == nil {
+		t.Fatal("accepted incompatible arguments")
+	}
+	incompatible.Args = []string{newScript}
+	compatible, err := s.SaveConnector(owner, incompatible)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revisions[connector.ID] = compatible.Revision
+	if err = engine.returnRun(owner, run.ID, stopped.Seq, "call", "upgrade", revisions); err != nil {
+		t.Fatal(err)
+	}
+	finished := waitConnectorRun(t, engine, run.ID, "completed")
+	for index, expected := range []struct {
+		output   string
+		revision int64
+	}{{"old", connector.Revision}, {"new", compatible.Revision}} {
+		receipt := finished.Steps[index].Receipt
+		if receipt == nil || receipt.Output != expected.output || receipt.CommandRevision != expected.revision {
+			t.Fatalf("receipt %d: %+v", index, receipt)
+		}
+	}
+	if finished.Connectors[connector.ID].Args[0] != oldScript {
+		t.Fatal("original command snapshot changed")
+	}
+}

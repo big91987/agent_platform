@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from unittest.mock import patch
 
@@ -65,6 +66,44 @@ class ClaudeProfileTest(unittest.TestCase):
         ])
         self.assertTrue(all(x["disposition"] == "existing" for x in
                             architecture_review.compare_findings(bundle, bundle, report)))
+
+    def test_extra_citation_on_baseline_finding_requires_causal_comparison(self):
+        original = {"checks": ["frontend"], "severity": "medium",
+                    "evidence": [{"path": "app.js", "quote": "const state = {}"},
+                                 {"path": "app.js", "quote": "function render() {}"}]}
+        extra = {"path": "favorites.js", "quote": "createFavorites({api})"}
+        candidate = {**original, "evidence": [*original["evidence"], extra]}
+        base = {"sources": {"app.js": "const state = {}\nfunction render() {}"},
+                "review_checks": [{"name": "frontend"}], "rules": {"findings": []}}
+        changed = {**base, "sources": {**base["sources"], extra["path"]: extra["quote"]}}
+        report = {"model_review": {"findings": [candidate]}}
+        baseline = {"model_review": {"findings": [original]}}
+        rows = architecture_review.compare_findings(base, changed, report, baseline)
+        self.assertEqual(rows[0]["disposition"], "unresolved")
+
+    def test_model_delta_requires_causal_line_and_keeps_confirmed_baseline(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            original = {"checks": ["frontend"], "severity": "medium",
+                        "evidence": [{"path": "app.js", "quote": "const state = {}"}]}
+            baseline = {"model_review": {"findings": [original]}}
+            rows = [{"kind": "model", "disposition": "unresolved", "finding": original}]
+            class Candidate:
+                def git(self, *_):
+                    return "+const widget = createWidget({api});\n const state = {};"
+
+            verdict = {"id": 0, "baseline_id": 0, "disposition": "new_or_extended",
+                       "reason": "Scope widened", "changed_line": " const state = {};"}
+            with patch.object(architecture_review.subprocess, "check_output",
+                              return_value=json.dumps({"verdicts": [verdict]}).encode()):
+                with self.assertRaisesRegex(ValueError, "changed source line"):
+                    architecture_review.compare_model_deltas(root, root, root, Candidate(), "base", rows, baseline)
+            self.assertEqual(rows[0]["disposition"], "unresolved")
+            verdict.update(disposition="existing", changed_line="", reason="The same state owns the same lifecycle")
+            with patch.object(architecture_review.subprocess, "check_output",
+                              return_value=json.dumps({"verdicts": [verdict]}).encode()):
+                architecture_review.compare_model_deltas(root, root, root, Candidate(), "base", rows, baseline)
+            self.assertEqual(rows[0]["disposition"], "existing")
 
     def test_architecture_review_cannot_pass_incomplete_or_changed_source(self):
         self.assertEqual(decision(0, "no_findings", True), 0)

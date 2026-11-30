@@ -527,7 +527,7 @@ def publish(workspace, run, scoped_docs=False, materials=False, reviewed_source=
     }
 
 
-def regression_input(workspace, run, command):
+def regression_input(workspace, run, command, *, include_review_evidence=False):
     from architecture_review import load_candidate_runtime
 
     runtime = load_candidate_runtime()
@@ -540,8 +540,8 @@ def regression_input(workspace, run, command):
     }
     candidate = runtime.candidate_commit(workspace)
     tree = runtime.git(workspace, "ls-tree", "-r", "-z", candidate)
-    # Reuse applies only to this Run's implementation note. Preserve content,
-    # executable bits, paths, config and all other inputs in the fingerprint.
+    # Exclude only this Run's reserved Markdown reports. Preserve content,
+    # executable bits, paths, config and all validation inputs.
     entries = [entry for entry in tree.split(b"\0") if entry]
     fingerprint = dict(
         commit=git(workspace, "rev-parse", "HEAD"),
@@ -552,14 +552,17 @@ def regression_input(workspace, run, command):
     for entry in entries[:]:
         mode, _, raw_path = entry.partition(b"\t")
         path = os.fsdecode(raw_path)
-        if path in reports and mode.startswith(b"100644 blob ") and not (workspace / path).is_symlink():
+        review_evidence = not include_review_evidence and re.fullmatch(
+            re.escape(directory) + r"/development/review-evidence-[a-zA-Z0-9_-]+[.]md", path
+        )
+        if (path in reports or review_evidence) and mode.startswith(b"100644 blob ") and not (workspace / path).is_symlink():
             fingerprint["files"].pop(path, None)
             entries.remove(entry)
     data = json.dumps(fingerprint, sort_keys=True).encode()
     return hashlib.sha256(data + b"\0" + b"\0".join(entries)).hexdigest()
 
 
-def previous_regression(run, digest):
+def previous_regression(run, digest, legacy_digest=None):
     for step in reversed(run.get("previous_results", [])):
         if step.get("node_id") != "tests":
             continue
@@ -574,7 +577,7 @@ def previous_regression(run, digest):
             break
         try:
             header = json.loads(receipt["output"].splitlines()[0])
-            if header.get("fixed_test_input") == digest:
+            if header.get("fixed_test_input") and header["fixed_test_input"] in (digest, legacy_digest):
                 seq = step["seq"]
                 if header.get("mode") == "executed" and type(seq) is int and seq > 0:
                     return seq
@@ -642,6 +645,9 @@ def run_tests(workspace, run, command, base="main", *, reuse_pass=False, quick_c
     digest = regression_input(workspace, run, command) if reuse_pass and not conflicts else None
     if digest:
         original = previous_regression(run, digest)
+        if not original:
+            legacy_digest = regression_input(workspace, run, command, include_review_evidence=True)
+            original = previous_regression(run, digest, legacy_digest)
         print(json.dumps({
             "fixed_test_input": digest,
             "mode": "reused" if original else "executed",

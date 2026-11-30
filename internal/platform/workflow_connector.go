@@ -32,6 +32,13 @@ func (e *WorkflowEngine) connectorAccess(c Caller, r WorkflowRun, node WorkflowN
 	if !ok {
 		return frozen, errors.New("run has no connector snapshot")
 	}
+	var err error
+	if frozen.Kind == "command" {
+		frozen, err = effectiveRunCommand(e.store.DB, r.ID, r.Seq, frozen)
+		if err != nil {
+			return frozen, err
+		}
+	}
 	current, err := e.store.Connector(c, node.ConnectorID)
 	if err != nil {
 		return frozen, err
@@ -106,6 +113,7 @@ func (e *WorkflowEngine) startConnector(ctx context.Context, c Caller, r Workflo
 		var actionErr error
 		if v.Kind == "command" {
 			receipt, actionErr = executeConnectorCommand(callCtx, v, r, step, request, e.store.Dir)
+			receipt.CommandRevision = v.Revision
 		} else {
 			receipt, actionErr = executeGitHub(callCtx, v, request, recoverOnly)
 		}
