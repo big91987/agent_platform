@@ -89,7 +89,7 @@ class ClaudeProfileTest(unittest.TestCase):
             rows = [{"kind": "model", "disposition": "unresolved", "finding": original}]
             class Candidate:
                 def git(self, *_):
-                    return "+const widget = createWidget({api});\n const state = {};"
+                    return b"+const widget = createWidget({api});\n const state = {};"
 
             verdict = {"id": 0, "baseline_id": 0, "disposition": "new_or_extended",
                        "reason": "Scope widened", "changed_line": " const state = {};"}

@@ -391,7 +391,7 @@ def compare_model_deltas(arch, checkout, output, candidate_git, base, rows, base
     patch = candidate_git.git(
         checkout, "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv",
         "--no-color", "--unified=3", base, "HEAD", "--", *paths,
-    )
+    ).decode("utf-8")
     payload = {
         "instructions": (
             "Compare candidate findings to verified baseline findings using the supplied source diff. "
