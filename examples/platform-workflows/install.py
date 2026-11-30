@@ -358,12 +358,15 @@ def main():
     )
     parser.add_argument(
         "--test-command-json",
-        default='["npm", "test"]',
         help='Fixed project verification argv; e.g. ["make", "verify"]',
     )
     parser.add_argument(
         "--quick-test-command-json",
         help='Optional quick verification argv; e.g. ["make", "verify-quick"].',
+    )
+    parser.add_argument(
+        "--incremental-only", action=argparse.BooleanOptionalAction, default=None,
+        help="Use one project-owned incremental command and change-scoped architecture review for Claude delivery.",
     )
     parser.add_argument(
         "--browser-recheck-command-json",
@@ -501,7 +504,7 @@ def main():
                 "This installer is verified with Trellis 0.6.15; use the documented version"
             )
     try:
-        test_command = verification_command(args.test_command_json)
+        test_command = verification_command(args.test_command_json or '["npm", "test"]')
         quick_command = (
             verification_command(args.quick_test_command_json)
             if args.quick_test_command_json else None
@@ -638,6 +641,17 @@ def main():
         )
     workflow_key = "workflow" if args.template == "software-delivery" else args.template
     prior_graph = installation.data["objects"].get(workflow_key, {}).get("spec", {})
+    prior_test_args = installation.data["objects"].get("connector-tests", {}).get("spec", {}).get("args", [])
+    incremental = args.incremental_only
+    if incremental is None:
+        incremental = "--incremental" in prior_test_args
+    if incremental:
+        if args.template != "claude-delivery" or quick_command is not None:
+            parser.error("--incremental-only needs Claude delivery and exactly one test command")
+        if args.test_command_json is None:
+            if "--incremental" not in prior_test_args:
+                parser.error("--incremental-only requires --test-command-json")
+            test_command = verification_command(prior_test_args[prior_test_args.index("--test-command") + 1])
     if args.authorized_user is None:
         authorization_graph = prior_graph or installation.data["objects"].get(
             "workflow", {}
@@ -801,6 +815,8 @@ def main():
         review_command, review_refs = review_connector(
             args.arch_tool_root, args.review_model_prefix, args.arch_digest
         )
+        if incremental:
+            review_command.append("--incremental")
     connectors = {}
     connector_roles = ["prepare", "issue", "tests", "publish", "pr", "comment"]
     if args.template == "claude-delivery":
@@ -835,6 +851,8 @@ def main():
                 command += ["--quick-test-command", json.dumps(quick_command)]
             if role == "tests" and args.template == "claude-delivery":
                 command.append("--reuse-passed-tests")
+                if incremental:
+                    command.append("--incremental")
             if role == "code_review":
                 command = review_command
                 spec["timeout_seconds"] = 1800

@@ -609,9 +609,9 @@ def failed_regression_for_recheck(run):
     raise ValueError("Host browser recheck requires the latest fixed regression to have a retained failure")
 
 
-def run_tests(workspace, run, command, base="main", *, reuse_pass=False, quick_command=None):
-    scope = (run.get("parameters") or {}).get("test_scope", "full")
-    if scope not in ("quick", "full"):
+def run_tests(workspace, run, command, base="main", *, reuse_pass=False, quick_command=None, incremental=False):
+    scope = "incremental" if incremental else (run.get("parameters") or {}).get("test_scope", "full")
+    if scope not in ("quick", "full", "incremental") or (scope == "incremental" and not incremental):
         raise ValueError("Test scope must be quick or full")
     if scope == "quick":
         if quick_command is None:
@@ -650,12 +650,12 @@ def run_tests(workspace, run, command, base="main", *, reuse_pass=False, quick_c
         print(json.dumps({
             "fixed_test_input": digest,
             "mode": "reused" if original else "executed",
-            **({"test_scope": scope} if quick_command is not None else {}),
+            **({"test_scope": scope} if quick_command is not None or incremental else {}),
             **({"original_seq": original} if original else {}),
         }), flush=True)
         if original:
             return 0
-    elif quick_command is not None:
+    elif quick_command is not None or incremental:
         print(json.dumps({"test_scope": scope, "mode": "executed"}), flush=True)
     if conflicts:
         branch = branch_for(run)
@@ -709,6 +709,7 @@ def main():
     parser.add_argument("--materials", action="store_true")
     parser.add_argument("--test-command")
     parser.add_argument("--quick-test-command")
+    parser.add_argument("--incremental", action="store_true")
     parser.add_argument("--reuse-passed-tests", action="store_true")
     parser.add_argument("--trellis-executable")
     parser.add_argument("--trellis-version")
@@ -753,6 +754,7 @@ def main():
                 workspace, run, json.loads(args.test_command), args.base,
                 reuse_pass=args.reuse_passed_tests,
                 quick_command=json.loads(args.quick_test_command) if args.quick_test_command else None,
+                incremental=args.incremental,
             )
         )
     if args.operation == "browser-recheck":

@@ -42,8 +42,11 @@ def render_workflow(template, runner_label):
 
 
 def install(
-    project, repository, upgrade=False, template="legacy", runner_label=DEFAULT_RUNNER_LABEL
+    project, repository, upgrade=False, template="legacy", runner_label=DEFAULT_RUNNER_LABEL,
+    incremental_only=False,
 ):
+    if incremental_only and template != "claude":
+        raise ValueError("--incremental-only requires the Claude Issue entry")
     project = project.resolve(strict=True)
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository):
         raise ValueError("repository must be owner/name")
@@ -115,7 +118,7 @@ def install(
                 raise ValueError(
                     "Upgrade the repository-owned Harness adapter from the reviewed export before enabling Claude"
                 )
-        install_claude_form(project, upgrade)
+        install_claude_form(project, upgrade, incremental_only)
     if actual == digest(source) and recorded == expected:
         return created
     # Both writes are atomic. If interrupted between them, rerunning the same
@@ -126,7 +129,7 @@ def install(
     return True
 
 
-def install_claude_form(project, upgrade):
+def install_claude_form(project, upgrade, incremental_only=False):
     relative = Path(".github/ISSUE_TEMPLATE/agent-platform-claude.yml")
     target = project / relative
     manifest = project / ".github/agent-platform-claude-form-source.json"
@@ -137,6 +140,12 @@ def install_claude_form(project, upgrade):
     ):
         raise ValueError("Issue form path escapes project")
     source = Path(__file__).with_name("claude-issue.yml").read_bytes()
+    if incremental_only:
+        source, removed = re.subn(
+            rb"(?ms)^  - type: dropdown\n    id: test_scope\n.*?(?=^  - type: )", b"", source,
+        )
+        if removed != 1:
+            raise ValueError("Expected one managed test scope field")
     expected = {"path": str(relative), "sha256": digest(source)}
     recorded = json.loads(manifest.read_text()) if manifest.exists() else None
     actual = digest(target.read_bytes()) if target.exists() else None
@@ -198,11 +207,13 @@ def main():
         "--template", choices=TEMPLATE_FILES, default="legacy"
     )
     parser.add_argument("--runner-label", default=DEFAULT_RUNNER_LABEL)
+    parser.add_argument("--incremental-only", action="store_true")
     args = parser.parse_args()
     print(
         "Installed"
         if install(
-            args.project, args.repository, args.upgrade, args.template, args.runner_label
+            args.project, args.repository, args.upgrade, args.template, args.runner_label,
+            args.incremental_only,
         )
         else "Unchanged"
     )

@@ -130,6 +130,15 @@ class RepositoryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             repo.run_tests(self.workspace, self.run, command("full"))
 
+        self.run["parameters"] = {"test_scope": "full"}
+        with contextlib.redirect_stdout(io.StringIO()) as stream:
+            self.assertEqual(repo.run_tests(
+                self.workspace, self.run, command("incremental"),
+                reuse_pass=True, incremental=True,
+            ), 0)
+        self.assertEqual(json.loads(stream.getvalue().splitlines()[0])["test_scope"], "incremental")
+        self.assertEqual(marker.read_text(), "quick\nfull\nincremental\n")
+
     def test_prepare_and_publish_preserve_main_and_reject_wrong_branch(self):
         repo.prepare(self.workspace, self.run, "main")
         (self.workspace / "feature.txt").write_text("implemented\n")

@@ -520,11 +520,7 @@ def compare_review(arch, checkout, output, candidate_git, base, report, *, citat
     )
 
 
-def run_archcheck(args, candidate_git, arch, output, workspace, base, before, candidate):
-    from asset_snapshot import tree_digest, verify_arch_parsers
-
-    checkout = Path.cwd()
-    frozen = candidate_git.candidate_snapshot()
+def full_review(arch, checkout, output, candidate_git, base, candidate):
     arch_exit_code, report, errors = inspect_architecture(arch, checkout, output)
     status = report.get("model_review", {}).get("status")
     code = decision(arch_exit_code, status, report.get("git_head") == candidate)
@@ -555,6 +551,48 @@ def run_archcheck(args, candidate_git, arch, output, workspace, base, before, ca
                 code = 0
     if code == 20 and not errors:
         errors.extend(problem for problem in problems if isinstance(problem, str))
+    return code, arch_exit_code, status, comparison, errors
+
+
+def incremental_review(arch, checkout, output, candidate_git, base):
+    from architecture_delta import inspect
+
+    try:
+        report = inspect(arch, checkout, output, candidate_git.git, base, compare_findings)
+    except (OSError, KeyError, ValueError, TypeError, subprocess.SubprocessError) as exc:
+        return 20, 2, "incomplete", {"review_mode": "incremental"}, [str(exc)]
+    counts = Counter(row["disposition"] for row in report["findings"])
+    regressions = counts["new_or_extended"] + counts["worsened"]
+    error = report.get("error")
+    comparison = {
+        "review_mode": "incremental",
+        "changed_paths": len(report["changed_paths"]),
+        "model_called": report["model_called"],
+        "baseline_findings": counts["existing"],
+        "regressions": regressions,
+        "unresolved": int(bool(error)),
+    }
+    if error:
+        return 20, 2, "incomplete", comparison, [error]
+    return (
+        10 if regressions else 0,
+        1 if report["static_regressions"] else 0,
+        "findings" if regressions else "no_findings",
+        comparison,
+        [],
+    )
+
+
+def run_archcheck(args, candidate_git, arch, output, workspace, base, before, candidate):
+    from asset_snapshot import tree_digest, verify_arch_parsers
+
+    checkout = Path.cwd()
+    frozen = candidate_git.candidate_snapshot()
+    if args.incremental:
+        result = incremental_review(arch, checkout, output, candidate_git, base)
+    else:
+        result = full_review(arch, checkout, output, candidate_git, base, candidate)
+    code, arch_exit_code, status, comparison, errors = result
 
     after = candidate_git.candidate_commit(workspace)
     unchanged = (
@@ -590,6 +628,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch-tool-root", type=Path, required=True)
     parser.add_argument("--arch-digest", required=True)
+    parser.add_argument("--incremental", action="store_true")
     args = parser.parse_args()
     workspace = Path.cwd()
     fd = os.open(".", os.O_DIRECTORY)
