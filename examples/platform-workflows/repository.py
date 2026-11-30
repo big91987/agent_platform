@@ -586,6 +586,26 @@ def previous_regression(run, digest):
     return None
 
 
+def failed_regression_for_recheck(run):
+    for step in reversed(run.get("previous_results", [])):
+        if step.get("node_id") != "tests":
+            continue
+        receipt = step.get("connector_receipt") or {}
+        exit_code = receipt.get("exit_code")
+        output = receipt.get("output")
+        if (
+            step.get("status") == "completed"
+            and (step.get("result") or {}).get("route") == "failed"
+            and receipt.get("kind") == "command"
+            and type(exit_code) is int and exit_code > 0
+            and (receipt.get("log") or {}).get("truncated") is False
+            and isinstance(output, str) and output.strip()
+        ):
+            return step["seq"], output
+        break
+    raise ValueError("Host browser recheck requires the latest fixed regression to have a retained failure")
+
+
 def run_tests(workspace, run, command, base="main", *, reuse_pass=False, quick_command=None):
     scope = (run.get("parameters") or {}).get("test_scope", "full")
     if scope not in ("quick", "full"):
@@ -674,7 +694,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "operation",
-        choices=["prepare", "publish", "verify", "check-reviewed", "review-feedback"],
+        choices=["prepare", "publish", "verify", "browser-recheck", "check-reviewed", "review-feedback"],
     )
     parser.add_argument("--repository")
     parser.add_argument("--reviewed-source", action="store_true")
@@ -729,6 +749,24 @@ def main():
                 quick_command=json.loads(args.quick_test_command) if args.quick_test_command else None,
             )
         )
+    if args.operation == "browser-recheck":
+        command = json.loads(args.test_command or "null")
+        if not isinstance(command, list) or not command or any(
+            not isinstance(arg, str) or not arg or "\0" in arg for arg in command
+        ):
+            raise ValueError("Fixed browser recheck argv required")
+        try:
+            seq, failed_output = failed_regression_for_recheck(run)
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            raise SystemExit(2) from None
+        verify_material(workspace, run)
+        print(json.dumps({"mode": "browser-recheck", "source_test_seq": seq}), flush=True)
+        environment = dict(os.environ)
+        environment.pop("GH_TOKEN", None)
+        raise SystemExit(subprocess.run(
+            command, cwd=workspace, input=failed_output, text=True, env=environment
+        ).returncode)
     result = (
         prepare(workspace, run, args.base, args.task_docs)
         if args.operation == "prepare"

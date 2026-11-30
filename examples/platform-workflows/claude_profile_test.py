@@ -21,6 +21,28 @@ from architecture_review import decision, expose_artifacts, load_candidate_runti
 
 
 class ClaudeProfileTest(unittest.TestCase):
+    def test_browser_recheck_uses_latest_failed_gate_without_routing_to_qa(self):
+        from repository import failed_regression_for_recheck
+
+        graph = json.loads(Path(__file__).with_name("software-delivery.json").read_text())
+        enabled = configure(graph, browser_recheck=True)
+        routes = {(e["source"], e["route"]): e["target"] for e in enabled["edges"]}
+        self.assertEqual(routes["development", "browser_recheck"], "browser_recheck")
+        for route in ("next", "failed"):
+            self.assertEqual(routes["browser_recheck", route], "development")
+        self.assertEqual(routes["development", "next"], "tests")
+        self.assertEqual(routes["tests", "next"], "code_review")
+        self.assertNotIn("browser_recheck", [node["id"] for node in configure(graph)["nodes"]])
+
+        failed = {"node_id": "tests", "seq": 6, "status": "completed",
+                  "result": {"route": "failed"}, "connector_receipt":
+                  {"kind": "command", "exit_code": 2, "log": {"truncated": False}, "output": "failure\n"}}
+        self.assertEqual(failed_regression_for_recheck({"previous_results": [failed]}), (6, "failure\n"))
+        passed = {**failed, "seq": 8, "result": {"route": "next"}}
+        for steps in ([], [failed, passed]):
+            with self.assertRaises(ValueError):
+                failed_regression_for_recheck({"previous_results": steps})
+
     def test_architecture_disposition_preserves_baseline_and_routes_regressions(self):
         anchor = {"path": "app.go", "quote": "badDependency()"}
         existing = {"checks": ["imports"], "severity": "medium", "evidence": [anchor]}
