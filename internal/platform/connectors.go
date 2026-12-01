@@ -20,20 +20,21 @@ import (
 // current enablement and user access are checked again before each external call.
 // Command time budgets use current admin policy, sampled once per dispatch.
 type Connector struct {
-	ID              string            `json:"id"`
-	Name            string            `json:"name"`
-	Revision        int64             `json:"revision"`
-	Enabled         bool              `json:"enabled"`
-	AuthorizedUsers []string          `json:"authorized_users"`
-	Kind            string            `json:"kind"`
-	WorkspaceRoot   string            `json:"workspace_root"`
-	Repository      string            `json:"repository,omitempty"`
-	TokenEnv        string            `json:"token_env,omitempty"`
-	Executable      string            `json:"executable,omitempty"`
-	Args            []string          `json:"args,omitempty"`
-	EnvRefs         map[string]string `json:"env_refs,omitempty"`
-	TimeoutSeconds  int               `json:"timeout_seconds"`
-	Updated         string            `json:"updated_at"`
+	ID               string            `json:"id"`
+	Name             string            `json:"name"`
+	Revision         int64             `json:"revision"`
+	Enabled          bool              `json:"enabled"`
+	AuthorizedUsers  []string          `json:"authorized_users"`
+	Kind             string            `json:"kind"`
+	WorkspaceRoot    string            `json:"workspace_root"`
+	Repository       string            `json:"repository,omitempty"`
+	TokenEnv         string            `json:"token_env,omitempty"`
+	Executable       string            `json:"executable,omitempty"`
+	Args             []string          `json:"args,omitempty"`
+	EnvRefs          map[string]string `json:"env_refs,omitempty"`
+	FailureExitCodes []int             `json:"failure_exit_codes,omitempty"`
+	TimeoutSeconds   int               `json:"timeout_seconds"`
+	Updated          string            `json:"updated_at"`
 }
 type ConnectorInput struct {
 	IssueParameter string `json:"issue_parameter,omitempty"`
@@ -135,6 +136,13 @@ func validateConnector(v Connector) error {
 	}
 	switch v.Kind {
 	case "command":
+		seen := make(map[int]bool, len(v.FailureExitCodes))
+		for _, code := range v.FailureExitCodes {
+			if code < 1 || code > 255 || seen[code] {
+				return errors.New("failure exit codes must be distinct integers from 1 to 255")
+			}
+			seen[code] = true
+		}
 		if !filepath.IsAbs(v.Executable) || len(v.Args) > 128 || len(v.EnvRefs) > 32 {
 			return errors.New("command needs an absolute executable and bounded arguments/environment")
 		}
@@ -155,7 +163,7 @@ func validateConnector(v Connector) error {
 		if !githubRepo.MatchString(v.Repository) || !envName.MatchString(v.TokenEnv) {
 			return errors.New("GitHub needs owner/repository and token environment-variable name")
 		}
-		if v.Executable != "" || len(v.Args) > 0 || len(v.EnvRefs) > 0 {
+		if v.Executable != "" || len(v.Args) > 0 || len(v.EnvRefs) > 0 || len(v.FailureExitCodes) > 0 {
 			return errors.New("GitHub connector cannot include a command")
 		}
 	default:

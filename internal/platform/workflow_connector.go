@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 )
@@ -151,10 +152,16 @@ func (e *WorkflowEngine) finishWorkflowAction(r WorkflowRun, step WorkflowStep, 
 			actionErr = errors.New("command did not return an exit code")
 		} else {
 			summary = fmt.Sprintf("命令已结束 · 退出码 %d", *receipt.ExitCode)
-			if *receipt.ExitCode != 0 {
+			code := *receipt.ExitCode
+			codes := current.Connectors[node.ConnectorID].FailureExitCodes
+			switch {
+			case len(codes) > 0 && (receipt.Log == nil || receipt.Log.Truncated):
+				actionErr = errors.New("command receipt is missing or truncated; inspect the command output")
+			case code != 0:
 				route = "failed"
-				if !ruleBased && r.Definition.target(step.NodeID, route) == "" {
-					actionErr = fmt.Errorf("command exited %d; inspect receipt and return explicitly to retry", *receipt.ExitCode)
+				if !ruleBased && (current.Definition.target(step.NodeID, route) == "" ||
+					(len(codes) > 0 && !slices.Contains(codes, code))) {
+					actionErr = fmt.Errorf("command exited %d; inspect receipt and return explicitly to retry", code)
 				}
 			}
 		}

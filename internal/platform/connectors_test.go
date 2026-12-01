@@ -207,6 +207,76 @@ func TestConnectorFailureRouteAndCancellationKeepActualOutcome(t *testing.T) {
 	}
 }
 
+func TestConnectorSelectiveFailureRoute(t *testing.T) {
+	for _, tc := range []struct {
+		code   int
+		state  string
+		target string
+	}{{0, "completed", "done"}, {10, "completed", "repair"}, {20, "failed", "call"}} {
+		t.Run(fmt.Sprint(tc.code), func(t *testing.T) {
+			s := testStore(t)
+			caller, config, w, dir := connectorFixture(t, s, Connector{
+				Name: "Review", Kind: "command", Enabled: true, Executable: "/bin/sh",
+				Args:           []string{"-c", fmt.Sprintf("printf 'retained receipt'; exit %d", tc.code)},
+				TimeoutSeconds: 3, FailureExitCodes: []int{10},
+			})
+			w.Nodes = append(w.Nodes, WorkflowNode{ID: "repair", Name: "Repair", Kind: "end"})
+			w.Edges = append(w.Edges, WorkflowEdge{Source: "call", Route: "failed", Target: "repair"})
+			if _, err := s.SaveWorkflow(caller, w); err != nil {
+				t.Fatal(err)
+			}
+			started, err := s.StartWorkflow(caller, WorkflowStart{WorkflowID: w.ID, Input: "review", WorkspacePath: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// An administrator's later Connector edit cannot redirect this frozen Run.
+			config.FailureExitCodes = []int{20}
+			if _, err = s.SaveConnector(caller, config); err != nil {
+				t.Fatal(err)
+			}
+			run := waitConnectorRun(t, NewWorkflowEngine(s, nil, ""), started.ID, tc.state)
+			if run.Steps[len(run.Steps)-1].NodeID != tc.target ||
+				run.Steps[0].Receipt == nil || *run.Steps[0].Receipt.ExitCode != tc.code ||
+				run.Steps[0].Receipt.Output != "retained receipt" ||
+				(tc.state == "failed" && run.Steps[0].Error == "") {
+				t.Fatal(run)
+			}
+		})
+	}
+}
+
+func TestConnectorSelectiveFailureRejectsIncompleteReceipt(t *testing.T) {
+	s := testStore(t)
+	caller, _, w, dir := connectorFixture(t, s, Connector{
+		Name: "Review", Kind: "command", Enabled: true, Executable: "/bin/true",
+		TimeoutSeconds: 3, FailureExitCodes: []int{10},
+	})
+	w.Edges = append(w.Edges, WorkflowEdge{Source: "call", Route: "failed", Target: "done"})
+	if _, err := s.SaveWorkflow(caller, w); err != nil {
+		t.Fatal(err)
+	}
+	run, err := s.StartWorkflow(caller, WorkflowStart{WorkflowID: w.ID, Input: "review", WorkspacePath: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := run.Steps[0]
+	engine := NewWorkflowEngine(s, nil, "")
+	if err = engine.recordWorkflowAction(run, step, "{}", false); err != nil {
+		t.Fatal(err)
+	}
+	code := 10
+	if err = engine.finishWorkflowAction(run, step, ConnectorReceipt{
+		Kind: "command", ExitCode: &code, Log: &ConnectorLogInfo{Truncated: true},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := s.WorkflowRun(caller, run.ID)
+	if err != nil || failed.Seq != 1 || failed.Status != "failed" ||
+		!strings.Contains(failed.Error, "truncated") {
+		t.Fatal(failed, err)
+	}
+}
+
 type connectorTransport func(*http.Request) (*http.Response, error)
 
 func (f connectorTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

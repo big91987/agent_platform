@@ -577,7 +577,6 @@ class ClaudeProfileTest(unittest.TestCase):
                 "development",
                 "tests",
                 "code_review",
-                "review_feedback",
                 "qa",
                 "approval",
                 "report",
@@ -597,13 +596,13 @@ class ClaudeProfileTest(unittest.TestCase):
                 ("design", "requirements"),
                 ("development", "design"),
                 ("tests", "development"),
-                ("code_review", "review_feedback"),
+                ("code_review", "development"),
                 ("qa", "development"),
                 ("report", "qa"),
             },
         )
         self.assertIn(
-            ("review_feedback", "next", "development"),
+            ("code_review", "next", "qa"),
             {(e["source"], e["route"], e["target"]) for e in modified["edges"]},
         )
         for blocked in (

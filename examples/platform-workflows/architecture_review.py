@@ -114,8 +114,33 @@ def review_feedback(run):
 
     try:
         summary = json.loads(receipt["output"])
+    except (KeyError, ValueError, TypeError):
+        return feedback
+    if not verified_review_findings(summary):
+        return feedback
+
+    feedback.update(
+        candidate=summary["candidate"],
+        base=summary["base"],
+        source_inventory_sha256=summary["source_inventory_sha256"],
+        tool_exit_codes=summary["tool_exit_codes"],
+        architecture_model_status=summary["architecture_model_status"],
+        regressions=summary["regressions"],
+        report_files=REVIEW_REPORT_FILES,
+    )
+    return dict(feedback, reason="review_findings")
+
+
+REVIEW_REPORT_FILES = {
+    "archcheck": "harness-output/architecture/latest-report.json",
+    "comparison": "harness-output/architecture-disposition.json",
+}
+
+
+def verified_review_findings(summary):
+    try:
         if not isinstance(summary, dict):
-            return feedback
+            return False
         codes = summary["tool_exit_codes"]
         if (
             summary.get("exit_code") != 10
@@ -141,23 +166,11 @@ def review_feedback(run):
                 )
             )
         ):
-            return feedback
+            return False
     except (KeyError, ValueError, TypeError):
-        return feedback
+        return False
 
-    feedback.update(
-        candidate=summary["candidate"],
-        base=summary["base"],
-        source_inventory_sha256=summary["source_inventory_sha256"],
-        tool_exit_codes=codes,
-        architecture_model_status=summary["architecture_model_status"],
-        regressions=summary["regressions"],
-        report_files={
-            "archcheck": "harness-output/architecture/latest-report.json",
-            "comparison": "harness-output/architecture-disposition.json",
-        },
-    )
-    return dict(feedback, reason="review_findings")
+    return True
 
 
 def prepared_head(context):
@@ -619,6 +632,14 @@ def run_archcheck(args, candidate_git, arch, output, workspace, base, before, ca
         "errors": errors,
         "exit_code": code,
     }
+    if summary["exit_code"] == 10:
+        if verified_review_findings(summary) and all(
+            (checkout / relative_path).is_file() for relative_path in REVIEW_REPORT_FILES.values()
+        ):
+            summary["report_files"] = REVIEW_REPORT_FILES
+        else:
+            summary["errors"].append("Review findings are missing complete same-candidate evidence")
+            summary["exit_code"] = 20
     (output / "review.json").write_text(json.dumps(summary, indent=2) + "\n")
     return summary
 

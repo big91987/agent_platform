@@ -888,7 +888,7 @@ def main():
     connectors = {}
     connector_roles = ["prepare", "issue", "tests", "publish", "pr", "comment"]
     if args.template == "claude-delivery":
-        connector_roles.extend(("code_review", "review_feedback", "publish_check"))
+        connector_roles.extend(("code_review", "publish_check"))
         if recheck_command is not None:
             connector_roles.append("browser_recheck")
     if args.template == "product-e2e":
@@ -924,8 +924,7 @@ def main():
             if role == "code_review":
                 command = review_command
                 spec["timeout_seconds"] = 1800
-            if role == "review_feedback":
-                command = [str(HERE / "repository.py"), "review-feedback"]
+                spec["failure_exit_codes"] = [10]
             if role == "browser_recheck":
                 command = [
                     str(HERE / "repository.py"), "browser-recheck", "--repository",
@@ -974,13 +973,12 @@ def main():
             )
             if role == "code_review":
                 spec["env_refs"].update(review_refs)
-            if role == "review_feedback":
-                spec["env_refs"] = {}
-            if role not in ("tests", "code_review", "review_feedback", "publish_check", "browser_recheck"):
+            if role not in ("tests", "code_review", "publish_check", "browser_recheck"):
                 spec["env_refs"]["GH_TOKEN"] = args.token_env
-        connectors[role] = installation.apply("connectors", "connector-" + role, spec)[
-            "id"
-        ]
+        connector = installation.apply("connectors", "connector-" + role, spec)
+        if role == "code_review" and connector.get("failure_exit_codes") != [10]:
+            raise ValueError("Update the platform to support selective failure exits before installing this workflow")
+        connectors[role] = connector["id"]
         api.call("POST", "/api/connectors/" + connectors[role] + "/check", {})
     graph["context_version"] = 2
     graph["name"] = args.prefix + " · " + graph["name"]

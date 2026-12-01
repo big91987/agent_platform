@@ -591,13 +591,13 @@ class NodeAgentInstallTest(unittest.TestCase):
         self.assertFalse(any(key.startswith("OCR_LLM_") for key in review["env_refs"]))
         self.assertNotIn("--ocr-cache", review["args"])
         self.assertNotIn("GH_TOKEN", review["env_refs"])
-        feedback = next(
-            c
-            for c in self.api.objects["connectors"]
-            if c["id"] == nodes["review_feedback"]["connector_id"]
+        self.assertEqual(review["failure_exit_codes"], [10])
+        self.assertNotIn("review_feedback", nodes)
+        self.assertEqual(
+            {(edge["route"], edge["target"]) for edge in graph["edges"]
+             if edge["source"] == "code_review"},
+            {("next", "qa"), ("failed", "development")},
         )
-        self.assertEqual(feedback["args"][-1], "review-feedback")
-        self.assertEqual(feedback["env_refs"], {})
 
 
 if __name__ == "__main__":
