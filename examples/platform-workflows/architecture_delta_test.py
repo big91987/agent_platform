@@ -10,20 +10,26 @@ from architecture_review import compare_findings, incremental_review
 class IncrementalReviewTest(unittest.TestCase):
     def test_existing_context_cannot_be_used_as_causal_change(self):
         candidate = {"snapshot": "candidate", "review_checks": [{"name": "boundary"}]}
-        diff = {"src.go": "@@\n unchanged()\n+\tpassDependency()"}
+        diff, changes = architecture_delta.number_changes({
+            "src.go": "+++ header\n@@ -1,2 +1,2 @@\n unchanged()\n-old()\n+\tpassDependency()"
+        })
+        self.assertEqual(list(changes), ["C1", "C2"])
         finding = {
-            "check": "boundary", "path": "src.go", "line": " unchanged()",
+            "check": "boundary", "change_ids": ["unchanged()"],
             "disposition": "new_or_extended", "reason": "Existing call",
         }
         result = {"type": "review", "snapshot": "candidate", "reviewed_paths": ["src.go"],
                   "blockers": [], "findings": [finding]}
         with self.assertRaisesRegex(ValueError, "causal changed line"):
-            architecture_delta.validate(result, candidate, diff)
-        finding.update(line="+passDependency()", reason="Introduces direct access to external storage")
+            architecture_delta.validate(result, candidate, diff, changes)
+        finding.update(change_ids=["C1", "C2"], reason="Introduces direct access to external storage")
         finding_with_note = {**finding, "note": "conditional; requires design review"}
         result["findings"].append(finding_with_note)
-        checked, advisory = architecture_delta.validate(result, candidate, diff)
-        self.assertEqual(checked["finding"]["line"], "+\tpassDependency()")
+        checked, advisory = architecture_delta.validate(result, candidate, diff, changes)
+        self.assertEqual(checked["finding"]["evidence"], [
+            {"path": "src.go", "line": "-old()"},
+            {"path": "src.go", "line": "+\tpassDependency()"},
+        ])
         self.assertEqual(advisory["disposition"], "advisory")
 
     def test_static_no_change_needs_no_model_and_failures_do_not_route_to_development(self):
@@ -34,7 +40,7 @@ class IncrementalReviewTest(unittest.TestCase):
 
         class Runtime:
             def git(self, *args):
-                return b"@@\n+newDependency()"
+                return b"@@ -0,0 +1 @@\n+newDependency()"
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
