@@ -513,7 +513,7 @@ class NodeAgentInstallTest(unittest.TestCase):
             self.api.objects["workflows"][1]["authorized_users"], ["operator"]
         )
 
-    def test_claude_install_moves_browser_recheck_into_development(self):
+    def test_claude_install_provides_browser_in_both_roles_without_recheck_node(self):
         role = self.root / "skills/batch-grill-me"
         role.mkdir()
         (role / "SKILL.md").write_text("fixture")
@@ -522,15 +522,19 @@ class NodeAgentInstallTest(unittest.TestCase):
         for name in ("inspect_project.py", "model_reviewer.py"):
             (arch / name).write_text("")
         profile = ("--template", "claude-delivery", "--arch-tool-root", str(arch))
-        self.run_install(*profile, "--browser-recheck-command-json", '["make","old-recheck"]')
-        self.run_install(*profile, "--upgrade",
+        self.run_install(*profile,
             "--development-browser-command-json", '{"default":["make","browser"],"390":["make","narrow"]}',
             "--development-setup-command-json", '["make","browser-deps"]')
         graph = self.api.objects["workflows"][0]
         nodes = {n["id"]: n for n in graph["nodes"]}
         self.assertNotIn("browser_recheck", nodes)
-        self.assertNotIn("tool_servers", nodes["qa"]["agent"])
+        self.assertEqual(nodes["qa"]["agent"]["tool_servers"], nodes["development"]["agent"]["tool_servers"])
         self.assertEqual(nodes["development"]["agent"]["tool_servers"][0]["tools"], ["run"])
+        self.assertEqual(
+            nodes["development"]["handoff_parameters"]["tests"]["schema"]["required"],
+            ["visual_evidence"],
+        )
+        self.assertNotIn("handoff_parameters", nodes["qa"])
         prepare = next(c for c in self.api.objects["connectors"] if c["name"].endswith(" · prepare"))
         self.assertIn("--development-setup-json", prepare["args"])
         first = copy.deepcopy(graph)

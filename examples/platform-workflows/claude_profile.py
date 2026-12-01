@@ -46,13 +46,13 @@ def review_connector(arch_tool_root, model_prefix, arch_digest):
     ], refs
 
 
-def configure(graph, *, browser_recheck=False):
+def configure(graph):
     result = copy.deepcopy(graph)
     result["name"] = "CC 分角色研发 · 架构审查与独立验收"
     nodes = {node["id"]: node for node in result["nodes"] if node["id"] != "intake"}
     nodes["tests"]["name"] = "自动化回归"
     nodes["qa"]["name"] = "独立验收"
-    nodes["qa"]["handoff_parameters"] = {"approval": {
+    nodes["development"]["handoff_parameters"] = {"tests": {
         "enabled": True,
         "schema": {
             "type": "object",
@@ -64,7 +64,7 @@ def configure(graph, *, browser_recheck=False):
                 "after": {"type": "array", "items": {"type": "string"}},
             },
         },
-        "instructions": "涉及界面视觉或交互变化时填 before_after，并按相同顺序提交前、后 PNG 路径；同时列入 artifacts。纯非视觉改动填写 not_applicable。",
+        "instructions": "涉及界面视觉或交互变化时填 before_after，并按相同顺序提交研发产出的前、后 PNG 路径，同时列入 artifacts。纯非视觉改动填写 not_applicable。",
     }}
     nodes["approval"] = {
         "id": "approval",
@@ -129,17 +129,4 @@ def configure(graph, *, browser_recheck=False):
             ("report", "qa", "qa", "补齐验收证据"),
         )
     ]
-    if browser_recheck:
-        result["nodes"].append(dict(
-            id="browser_recheck", name="宿主浏览器复验", kind="connector",
-            connector_id="browser_recheck", x=60, y=185,
-        ))
-        result["edges"].extend([
-            dict(source="development", route="browser_recheck", target="browser_recheck",
-                 mode="handoff", description="复验失败用例"),
-            dict(source="browser_recheck", route="next", target="development",
-                 mode="automatic", description="复验通过，返回研发"),
-            dict(source="browser_recheck", route="failed", target="development",
-                 mode="automatic", description="复验失败，保留回执"),
-        ])
     return result

@@ -21,18 +21,15 @@ from architecture_review import decision, expose_artifacts, load_candidate_runti
 
 
 class ClaudeProfileTest(unittest.TestCase):
-    def test_browser_recheck_uses_latest_failed_gate_without_routing_to_qa(self):
+    def test_legacy_browser_recheck_reads_latest_failed_gate_while_new_graph_hands_off_to_tests(self):
         from repository import failed_regression_for_recheck
 
         graph = json.loads(Path(__file__).with_name("software-delivery.json").read_text())
-        enabled = configure(graph, browser_recheck=True)
-        routes = {(e["source"], e["route"]): e["target"] for e in enabled["edges"]}
-        self.assertEqual(routes["development", "browser_recheck"], "browser_recheck")
-        for route in ("next", "failed"):
-            self.assertEqual(routes["browser_recheck", route], "development")
+        configured = configure(graph)
+        routes = {(e["source"], e["route"]): e["target"] for e in configured["edges"]}
         self.assertEqual(routes["development", "next"], "tests")
         self.assertEqual(routes["tests", "next"], "code_review")
-        self.assertNotIn("browser_recheck", [node["id"] for node in configure(graph)["nodes"]])
+        self.assertNotIn("browser_recheck", [node["id"] for node in configured["nodes"]])
 
         failed = {"node_id": "tests", "seq": 6, "status": "completed",
                   "result": {"route": "failed"}, "connector_receipt":
@@ -637,32 +634,41 @@ class ClaudeProfileTest(unittest.TestCase):
             ],
         )
 
-    def test_visual_qa_evidence_is_a_pair_of_committed_png_embeds(self):
+    def test_visual_pr_uses_screenshots_from_reviewed_development_candidate(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             git(root, "init", "-q")
             git(root, "remote", "add", "origin", "https://github.com/owner/project.git")
             (root / "app.py").write_text("pass\n")
             git(root, "add", "--all")
-            candidate = git(root, "write-tree")
+            without_screenshots = git(root, "write-tree")
             run = {"run_id": "a" * 32}
             directory = task_docs(run)
-            before, after = [directory + f"/qa/evidence/{name}.png" for name in ("before", "after")]
+            before, after = [directory + f"/development/evidence/{name}.png" for name in ("before", "after")]
             pr = root / directory / "pr.md"
             (root / before).parent.mkdir(parents=True)
             for name in (before, after):
                 (root / name).write_bytes(b"\x89PNG\r\n\x1a\n")
+            git(root, "add", "--all")
             url = f"https://raw.githubusercontent.com/owner/project/workflow/{run['run_id']}/"
             params = {"visual_evidence": "before_after", "before": [before], "after": [after]}
-            run["previous_results"] = [
-                {"node_id": "code_review", "status": "completed", "connector_receipt": {
+            report = directory + "/qa.md"
+            (root / report).write_text("Independent QA evidence")
+            qa = {"route": "next", "artifacts": [report]}
+
+            def review(tree):
+                return {"node_id": "code_review", "status": "completed", "connector_receipt": {
                     "exit_code": 0, "output": json.dumps({
-                        "candidate": candidate, "exit_code": 0, "source_unchanged": True,
+                        "candidate": tree, "exit_code": 0, "source_unchanged": True,
                     }),
-                }},
-                {"node_id": "qa", "status": "completed", "result": {
+                }}
+
+            run["previous_results"] = [
+                {"node_id": "development", "status": "completed", "result": {
                     "route": "next", "artifacts": [before, after], "params": params,
                 }},
+                review(git(root, "write-tree")),
+                {"node_id": "qa", "status": "completed", "result": qa},
             ]
 
             def verify():
@@ -670,12 +676,13 @@ class ClaudeProfileTest(unittest.TestCase):
                 verify_reviewed_tree(root, run, git(root, "write-tree"))
 
             pr.write_text(f"![Before]({url}{before})\n[After]({url}{after})\n")
-            with self.assertRaisesRegex(ValueError, "Embed each QA screenshot"):
+            with self.assertRaisesRegex(ValueError, "Embed each delivered screenshot"):
                 verify()
             pr.write_text(f"![Before]({url}{before})\n![After]({url}{after})\n")
             verify()
-            (root / after).write_bytes(b"not an image")
-            with self.assertRaisesRegex(ValueError, "not a PNG"):
+            run["previous_results"][1] = review(without_screenshots)
+            qa["artifacts"] = [report, before, after]
+            with self.assertRaisesRegex(ValueError, "Screenshot missing from the reviewed candidate"):
                 verify()
 
     def test_reviewed_tree_accepts_evidence_but_rejects_source_changes(self):

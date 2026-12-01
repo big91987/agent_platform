@@ -381,7 +381,7 @@ def main():
     )
     parser.add_argument(
         "--browser-recheck-command-json",
-        help="Optional Claude host recheck argv; stdin receives the last failed fixed regression's output.",
+        help=argparse.SUPPRESS,
     )
     parser.add_argument("--development-browser-command-json", help="Fixed browser checks available inside the Claude development node")
     parser.add_argument("--project-browser-source", type=Path,
@@ -526,12 +526,8 @@ def main():
         )
         if quick_command is not None and quick_command == test_command:
             raise ValueError("quick verification and full verification must use distinct commands")
-        recheck_command = (
-            verification_command(args.browser_recheck_command_json)
-            if args.browser_recheck_command_json else None
-        )
-        if recheck_command is not None and args.template != "claude-delivery":
-            raise ValueError("browser recheck is supported by claude-delivery only")
+        if args.browser_recheck_command_json is not None:
+            raise ValueError("Use project browser commands in the development and QA nodes; new workflows do not create a recheck node")
         if not 1 <= args.test_timeout_seconds <= 1800:
             raise ValueError("test timeout must be 1–1800 seconds")
     except ValueError as error:
@@ -699,7 +695,7 @@ def main():
         parser.error("The prebuilt browser environment already prepares the workspace")
     if browser_command or setup_command or browser_runtime or args.project_browser_source:
         if (args.template != "claude-delivery" or not browser_command
-                or not (setup_command or browser_runtime or args.project_browser_source) or recheck_command):
+                or not (setup_command or browser_runtime or args.project_browser_source)):
             parser.error("Configure Claude project browser commands and their environment together")
     if args.project_browser_source:
         from browser_runtime import provision_runtime
@@ -726,10 +722,9 @@ def main():
     if args.template == "claude-delivery":
         from claude_profile import configure, review_connector
 
-        previous_recheck = installation.data["objects"].get("connector-browser_recheck")
-        if not browser_command and recheck_command is None and previous_recheck:
-            recheck_command = verification_command(previous_recheck["spec"]["args"][-1])
-        graph = configure(graph, browser_recheck=recheck_command is not None)
+        if not browser_command and any(n["id"] == "browser_recheck" for n in prior_graph.get("nodes", [])):
+            parser.error("Configure the project browser for development and QA before upgrading this legacy workflow")
+        graph = configure(graph)
         if setup_command or browser_runtime:
             next(node for node in graph["nodes"] if node["id"] == "prepare")["name"] = "准备分支和研发环境"
     previous_nodes = {node["id"]: node for node in prior_graph.get("nodes", [])}
@@ -850,15 +845,7 @@ def main():
             "native_config": "",
             "seed_dir": "",
         }
-        if role == "development" and recheck_command is not None:
-            node["agent"]["instructions"] += (
-                "\n\n固定回归出现浏览器失败且需要复验时，修改候选后用 handoff 的「宿主浏览器复验」目标（browser_recheck）。"
-                "项目宿主入口从上次失败回执选用例，不需要填写命令、端口或浏览器驱动。"
-                "宿主返回后看本次复验回执，复验通过后交正式回归。失败时按实际证据修复。"
-                "项目不支持选择该场景时沿用正式回归；缺宿主依赖就报告。"
-                "浏览器返工也由宿主启动 Chromium，研发环境无需安装、下载或启动浏览器。"
-            )
-        if development_browser and (role == "development" or (role == "qa" and browser_runtime)):
+        if development_browser and role in ("development", "qa"):
             node["agent"]["tool_servers"] = [{
                 "server_id": development_browser["id"], "tools": ["run"],
                 "approvals": {"run": "auto"},
@@ -889,8 +876,6 @@ def main():
     connector_roles = ["prepare", "issue", "tests", "publish", "pr", "comment"]
     if args.template == "claude-delivery":
         connector_roles.extend(("code_review", "publish_check"))
-        if recheck_command is not None:
-            connector_roles.append("browser_recheck")
     if args.template == "product-e2e":
         connector_roles.append("report_publish")
     for role in connector_roles:
@@ -925,12 +910,6 @@ def main():
                 command = review_command
                 spec["timeout_seconds"] = 1800
                 spec["failure_exit_codes"] = [10]
-            if role == "browser_recheck":
-                command = [
-                    str(HERE / "repository.py"), "browser-recheck", "--repository",
-                    args.repository, "--test-command", json.dumps(recheck_command),
-                ]
-                spec["timeout_seconds"] = args.test_timeout_seconds
             if role == "publish_check":
                 command = [str(HERE / "repository.py"), "check-reviewed"]
                 spec["failure_exit_codes"] = [10]
@@ -974,7 +953,7 @@ def main():
             )
             if role == "code_review":
                 spec["env_refs"].update(review_refs)
-            if role not in ("tests", "code_review", "publish_check", "browser_recheck"):
+            if role not in ("tests", "code_review", "publish_check"):
                 spec["env_refs"]["GH_TOKEN"] = args.token_env
         connector = installation.apply("connectors", "connector-" + role, spec)
         if role in ("code_review", "publish_check") and connector.get("failure_exit_codes") != [10]:
