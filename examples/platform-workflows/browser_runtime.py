@@ -37,7 +37,8 @@ const server = createServer((_, response) => response.end('<h1>Browser ready</h1
 
 
 def runtime_environment(runtime):
-    return dict(project_environment(), PLAYWRIGHT_BROWSERS_PATH=str(runtime / "browsers"))
+    browser_path = (runtime / "browsers-path").read_text().strip()
+    return dict(project_environment(), PLAYWRIGHT_BROWSERS_PATH=browser_path)
 
 
 def provision_runtime(project, destination):
@@ -53,25 +54,30 @@ def provision_runtime(project, destination):
                        check=True, timeout=60)
         return runtime
 
+    browser_path = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or str(destination / "browsers")
+    if not Path(browser_path).is_absolute():
+        raise ValueError("The preinstalled PLAYWRIGHT_BROWSERS_PATH must be an absolute path")
     with tempfile.TemporaryDirectory(prefix=".provision-", dir=destination) as directory:
         staging = Path(directory) / version
         staging.mkdir(mode=0o700)
         for name, contents in packages.items():
             (staging / name).write_bytes(contents)
+        (staging / "browsers-path").write_text(browser_path)
         env = runtime_environment(staging)
         subprocess.run(["npm", "ci", "--ignore-scripts", "--omit=optional", "--no-audit", "--no-fund"],
                        cwd=staging, env=env, check=True, timeout=300)
         subprocess.run(["node", "node_modules/playwright/cli.js", "install", "chromium"],
-                       cwd=staging, env=env, check=True, timeout=300)
+                       cwd=staging, env={**env, "PLAYWRIGHT_SKIP_BROWSER_GC": "1"},
+                       check=True, timeout=300)
         subprocess.run(["node", "-e", SMOKE], cwd=staging, env=env, check=True, timeout=60)
         staging.rename(runtime)
     return runtime
 
 
 def check_runtime(runtime):
-    if not ((runtime / "node_modules/playwright/cli.js").is_file()
-            and (runtime / "browsers").is_dir()
-            and any((runtime / "browsers").glob("chromium_headless_shell-*"))):
+    location = runtime / "browsers-path"
+    if (not location.is_file() or not (runtime / "node_modules/playwright/cli.js").is_file()
+            or not any(Path(location.read_text().strip()).glob("chromium_headless_shell-*"))):
         raise ValueError("Project browser environment is unavailable. Provision it through the Harness installer.")
 
 

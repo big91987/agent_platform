@@ -493,7 +493,7 @@ Agent 的 `turn_timeout_seconds` 限制单轮实际执行；从领取消息开�
 
 可用 `--browser-recheck-command-json` 给 Claude 研发流程安装「宿主浏览器复验」。Model Relay 的配置值为 `'["go","run","./tests/verify","-browser-recheck"]'`。项目入口通过 stdin 接收同一 Run 最近一次固定回归的失败回执输出，负责选择并复验受支持的浏览器场景。研发发起已配置的入口，命令和参数由管理员配置。结果写入复验节点并回到研发，发布仍须通过原项目回归及独立 QA。没有可识别的失败、缺宿主浏览器或复验失败时保留明确回执。浏览器由宿主机维护入口准备。升级省略参数时沿用已经配置的命令。
 
-Claude 研发和独立 QA 可以在各自会话调用「项目浏览器测试」。安装或升级时用 `--project-browser-source <可信项目检出目录>` 提供项目的 `package.json` 和 `package-lock.json`，用 `--development-browser-command-json` 配置固定测试命令，或配置带 `default` 的范围映射。安装器按锁文件预装 npm 依赖和 Chromium，并实际启动本地页面、抓取 PNG 后才启用环境。相同锁文件的环境会复用。新 Run 在准备工作区时仅核对锁文件并复制预装依赖，无需联网安装浏览器。项目锁文件变化时，通过安装器准备新环境。
+Claude 研发和独立 QA 可以在各自会话调用「项目浏览器测试」。安装或升级时用 `--project-browser-source <可信项目检出目录>` 提供项目的 `package.json` 和 `package-lock.json`，用 `--development-browser-command-json` 配置固定测试命令，或配置带 `default` 的范围映射。安装器按锁文件预装 npm 依赖和 Chromium，并实际启动本地页面、抓取 PNG 后才启用环境。相同锁文件的环境会复用；安装时可通过绝对路径 `PLAYWRIGHT_BROWSERS_PATH` 复用管理员已预装的浏览器缓存。新 Run 在准备工作区时仅核对锁文件并复制预装依赖，无需联网安装浏览器。项目锁文件变化时，通过安装器准备新环境。
 
 两个角色可以各自执行配置的测试范围，用原生 Read 查看项目生成到工作区的 PNG。已有的正式回归及独立 QA 保留。浏览器和测试服务由已注册的固定工具启动，在 macOS 上可使用本地监听和 Chromium 所需的进程通信。Agent 的通用 Bash 权限照常。旧安装可沿用 `--development-setup-command-json`；显式使用 `--project-browser-source` 会切换当前配置，历史 Run 保留原定义。
 

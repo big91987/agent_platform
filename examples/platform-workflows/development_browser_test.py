@@ -45,6 +45,7 @@ class BrowserRuntimeTest(unittest.TestCase):
             cli.parent.mkdir(parents=True)
             cli.write_text("prepared copy")
             (runtime / "browsers/chromium_headless_shell-test").mkdir(parents=True)
+            (runtime / "browsers-path").write_text(str(runtime / "browsers"))
             workspace.mkdir()
             for name in ("package.json", "package-lock.json"):
                 (runtime / name).write_text(name)
