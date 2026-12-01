@@ -12,7 +12,13 @@ class IncrementalReviewTest(unittest.TestCase):
     def test_large_diffs_review_every_line_within_request_limit(self):
         source = {"kind": "architecture-review", "snapshot": "source",
                   "hashes": {}, "rules": {"findings": []}, "review_checks": []}
-        candidate = {**source, "snapshot": "candidate", "hashes": {"go.mod": "a", "package-lock.json": "b"}}
+        candidate = {
+            **source, "snapshot": "candidate", "hashes": {"go.mod": "a", "package-lock.json": "b"},
+            "config": "architecture.json",
+            "sources": {"architecture.json": '{"modules":[]}', "docs/design.md": "React owns the console."},
+            "coverage": {"context": ["docs/design.md"]},
+            "facts": {"dependencies": [{"source": "main.tsx", "target": "app.tsx"}]},
+        }
         inputs = {"go.mod": "@@ -0,0 +1 @@\n+module example.com/project",
                   "package-lock.json": "@@ -0,0 +1,100 @@\n" + "\n".join("+" + "库" * 55 for _ in range(100))}
         requests = []
@@ -23,6 +29,9 @@ class IncrementalReviewTest(unittest.TestCase):
         def model(tool, candidate, batch):
             request = architecture_delta.review_request(candidate, batch)
             self.assertLessEqual(len(json.dumps(request, ensure_ascii=False).encode()), 8000)
+            self.assertEqual(request["candidate_context"]["changes"], {"go.mod": "added", "package-lock.json": "added"})
+            self.assertEqual(request["candidate_context"]["internal_dependencies"], [["main.tsx", "app.tsx"]])
+            self.assertEqual(request["candidate_context"]["documents"]["docs/design.md"], "React owns the console.")
             requests.append(batch)
             return {"reviewed_paths": list(batch), "blockers": [], "findings": []}
 
