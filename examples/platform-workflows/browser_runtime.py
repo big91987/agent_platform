@@ -38,7 +38,16 @@ const server = createServer((_, response) => response.end('<h1>Browser ready</h1
 
 def runtime_environment(runtime):
     browser_path = (runtime / "browsers-path").read_text().strip()
+    if not Path(browser_path).is_absolute():
+        raise ValueError("The preinstalled PLAYWRIGHT_BROWSERS_PATH must be an absolute path")
     return dict(project_environment(), PLAYWRIGHT_BROWSERS_PATH=browser_path)
+
+
+def install_and_check_chromium(runtime, env):
+    # Playwright reuses complete downloads and handles transfer failures itself.
+    subprocess.run(["node", "node_modules/playwright/cli.js", "install", "chromium"],
+                   cwd=runtime, env={**env, "PLAYWRIGHT_SKIP_BROWSER_GC": "1"}, check=True)
+    subprocess.run(["node", "-e", SMOKE], cwd=runtime, env=env, check=True, timeout=60)
 
 
 def provision_runtime(project, destination):
@@ -49,9 +58,9 @@ def provision_runtime(project, destination):
     runtime = destination / version
     destination.mkdir(mode=0o700, parents=True, exist_ok=True)
     if runtime.exists():
-        check_runtime(runtime)
-        subprocess.run(["node", "-e", SMOKE], cwd=runtime, env=runtime_environment(runtime),
-                       check=True, timeout=60)
+        if not (runtime / "node_modules/playwright/cli.js").is_file():
+            raise ValueError("Project browser dependencies are unavailable in the installed runtime.")
+        install_and_check_chromium(runtime, runtime_environment(runtime))
         return runtime
 
     browser_path = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or str(destination / "browsers")
@@ -66,10 +75,7 @@ def provision_runtime(project, destination):
         env = runtime_environment(staging)
         subprocess.run(["npm", "ci", "--ignore-scripts", "--omit=optional", "--no-audit", "--no-fund"],
                        cwd=staging, env=env, check=True, timeout=300)
-        subprocess.run(["node", "node_modules/playwright/cli.js", "install", "chromium"],
-                       cwd=staging, env={**env, "PLAYWRIGHT_SKIP_BROWSER_GC": "1"},
-                       check=True, timeout=300)
-        subprocess.run(["node", "-e", SMOKE], cwd=staging, env=env, check=True, timeout=60)
+        install_and_check_chromium(staging, env)
         staging.rename(runtime)
     return runtime
 

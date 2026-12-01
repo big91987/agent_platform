@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 class DevelopmentBrowserTest(unittest.TestCase):
@@ -35,6 +36,34 @@ class DevelopmentBrowserTest(unittest.TestCase):
 
 
 class BrowserRuntimeTest(unittest.TestCase):
+    def test_upgrade_repairs_evicted_browser_using_recorded_cache(self):
+        from browser_runtime import provision_runtime
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            project, destination, cache = root / "project", root / "installed", root / "browser-cache"
+            project.mkdir()
+            for name in ("package.json", "package-lock.json"):
+                (project / name).write_text(name)
+            with patch.dict(os.environ, {"PLAYWRIGHT_BROWSERS_PATH": str(cache)}):
+                with patch("browser_runtime.subprocess.run") as process:
+                    runtime = provision_runtime(project, destination)
+                    self.assertEqual(len(process.call_args_list), 3)
+            cli = runtime / "node_modules/playwright/cli.js"
+            cli.parent.mkdir(parents=True)
+            cli.write_text("installed")
+            self.assertFalse(cache.exists())
+
+            with patch("browser_runtime.subprocess.run") as process:
+                self.assertEqual(provision_runtime(project, destination), runtime)
+                install, smoke = process.call_args_list
+                self.assertEqual(install.args[0], [
+                    "node", "node_modules/playwright/cli.js", "install", "chromium",
+                ])
+                self.assertNotIn("timeout", install.kwargs)
+                self.assertEqual(install.kwargs["env"]["PLAYWRIGHT_BROWSERS_PATH"], str(cache))
+                self.assertEqual(smoke.args[0][:2], ["node", "-e"])
+
     def test_task_preparation_copies_locked_dependencies_without_running_an_installer(self):
         from browser_runtime import prepare_workspace
 
