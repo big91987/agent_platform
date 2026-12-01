@@ -21,6 +21,10 @@ class MissingContextError(ValueError):
     """The requested diff was covered but a material boundary needs context."""
 
 
+class CausalEvidenceError(ValueError):
+    """A blocking finding did not identify valid causal evidence in this batch."""
+
+
 def encoded_size(value):
     return len(json.dumps(value, ensure_ascii=False).encode())
 
@@ -128,6 +132,17 @@ def inspect(tool, checkout, output, git, base, compare_findings, handoff=None):
                     if correction is None:
                         raise
                     record["supplied_context"] = correction["incremental_context"]["source_excerpts"]
+                    result = review_changes(tool, correction, batch)
+                    record["corrected_response"] = result
+                    verified = validate(result, after, batch, changes)
+                except CausalEvidenceError:
+                    correction = {**candidate, "response_correction": (
+                        "The prior response contained a finding that failed causal evidence validation. "
+                        "Review this identical diff and return the complete response. Keep every supported finding. "
+                        "For each finding, use a supplied check name and disposition, explain the material change, "
+                        "and cite only distinct bracketed change IDs copied verbatim from this batch's diffs. "
+                        "Put genuinely missing context in blockers."
+                    )}
                     result = review_changes(tool, correction, batch)
                     record["corrected_response"] = result
                     verified = validate(result, after, batch, changes)
@@ -360,7 +375,7 @@ def validate(result, candidate, changed, changes):
                    or identifier not in changes for identifier in ids)
             or len(ids) != len(set(ids)) or not finding["reason"].strip()
         ):
-            raise ValueError("Incremental architecture finding has no causal changed line")
+            raise CausalEvidenceError("Incremental architecture finding has no causal changed line")
         findings.append({
             "kind": "model", "disposition": finding["disposition"],
             "finding": {**finding, "evidence": [changes[identifier] for identifier in ids]},

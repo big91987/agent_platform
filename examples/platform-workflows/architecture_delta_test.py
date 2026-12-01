@@ -81,6 +81,45 @@ class IncrementalReviewTest(unittest.TestCase):
         self.assertEqual(rework_handoff([review, development, failed]),
                          {"review_seq": 3, "summary": "Compare with main."})
 
+    def test_bad_causal_evidence_gets_one_strict_recheck_on_the_same_diff(self):
+        baseline = {"kind": "architecture-review", "snapshot": "base", "hashes": {},
+                    "rules": {"findings": []}, "review_checks": [{"name": "boundary"}]}
+        candidate = {**baseline, "snapshot": "candidate", "hashes": {"src.go": "changed"}}
+        invalid = {"reviewed_paths": ["src.go"], "blockers": [], "findings": [{
+            "check": "boundary", "change_ids": ["C17"], "disposition": "new_or_extended",
+            "reason": "The new call crosses an existing boundary.",
+        }]}
+        valid = {**invalid, "findings": [{**invalid["findings"][0], "change_ids": ["C1"]}]}
+
+        class Runtime:
+            def git(self, *args):
+                return b"@@ -0,0 +1 @@\n+crossBoundary()" if "diff" in args else b""
+
+        for corrected, expected_code in ((valid, 10), (invalid, 20)):
+            with self.subTest(expected_code=expected_code):
+                requests = []
+
+                def review(tool, source, batch):
+                    requests.append(architecture_delta.review_request(source, batch))
+                    return invalid if len(requests) == 1 else corrected
+
+                with tempfile.TemporaryDirectory() as temporary, \
+                        patch.object(architecture_delta, "bundle", side_effect=[baseline, candidate]), \
+                        patch.object(architecture_delta, "review_changes", side_effect=review):
+                    root = Path(temporary)
+                    code, _, _, summary, _ = incremental_review(root, root, root, Runtime(), "base")
+                    report = json.loads((root / "architecture/latest-report.json").read_text())
+
+                self.assertEqual(code, expected_code)
+                self.assertEqual(len(requests), 2)
+                self.assertEqual(requests[0]["diffs"], requests[1]["diffs"])
+                self.assertIn("response_correction", requests[1])
+                batch = report["model_batches"][0]
+                self.assertEqual(batch["response"], invalid)
+                self.assertEqual(batch["corrected_response"], corrected)
+                self.assertEqual(summary["regressions"], int(corrected == valid))
+                self.assertEqual(summary["unresolved"], int(corrected == invalid))
+
     def test_known_large_context_keeps_related_changes_in_one_request(self):
         candidate = {"snapshot": "candidate", "review_checks": []}
         changes = {"app.ts": "@@ -0,0 +1 @@\n+" + "x" * 100_000,
