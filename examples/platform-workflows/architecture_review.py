@@ -191,6 +191,26 @@ def prepared_head(context):
     return head
 
 
+def rework_handoff(steps):
+    summary = None
+    for step in reversed(steps):
+        node = step.get("node_id", step.get("node"))
+        if step.get("status") != "completed":
+            continue
+        if node == "development" and summary is None:
+            result = step.get("result") or {}
+            if result.get("route") != "next" or not isinstance(result.get("summary"), str):
+                return None
+            summary = result["summary"].encode()[:8000].decode(errors="ignore").strip()
+            if not summary:
+                return None
+        if node == "code_review":
+            receipt = step.get("connector_receipt") or {}
+            if summary and receipt.get("exit_code") == 10 and (receipt.get("log") or {}).get("truncated") is False:
+                return {"review_seq": step["seq"], "summary": summary}
+            return None
+
+
 def load_candidate_runtime():
     source = Path(__file__).resolve().parents[1] / "code-review/runtime.py"
     spec = importlib.util.spec_from_file_location("trusted_candidate_runtime", source)
@@ -282,7 +302,8 @@ def review(args, candidate_git, workspace, private):
     output.mkdir(mode=0o700)
     with chdir(checkout):
         return run_archcheck(
-            args, candidate_git, arch, output, workspace, base, before, candidate
+            args, candidate_git, arch, output, workspace, base, before, candidate,
+            handoff=rework_handoff(context["previous_results"]),
         )
 
 
@@ -567,11 +588,11 @@ def full_review(arch, checkout, output, candidate_git, base, candidate):
     return code, arch_exit_code, status, comparison, errors
 
 
-def incremental_review(arch, checkout, output, candidate_git, base):
+def incremental_review(arch, checkout, output, candidate_git, base, handoff=None):
     from architecture_delta import inspect
 
     try:
-        report = inspect(arch, checkout, output, candidate_git.git, base, compare_findings)
+        report = inspect(arch, checkout, output, candidate_git.git, base, compare_findings, handoff=handoff)
     except (OSError, KeyError, ValueError, TypeError, subprocess.SubprocessError) as exc:
         return 20, 2, "incomplete", {"review_mode": "incremental"}, [str(exc)]
     counts = Counter(row["disposition"] for row in report["findings"])
@@ -602,13 +623,13 @@ def incremental_review(arch, checkout, output, candidate_git, base):
     )
 
 
-def run_archcheck(args, candidate_git, arch, output, workspace, base, before, candidate):
+def run_archcheck(args, candidate_git, arch, output, workspace, base, before, candidate, handoff=None):
     from asset_snapshot import tree_digest, verify_arch_parsers
 
     checkout = Path.cwd()
     frozen = candidate_git.candidate_snapshot()
     if args.incremental:
-        result = incremental_review(arch, checkout, output, candidate_git, base)
+        result = incremental_review(arch, checkout, output, candidate_git, base, handoff=handoff)
     else:
         result = full_review(arch, checkout, output, candidate_git, base, candidate)
     code, arch_exit_code, status, comparison, errors = result

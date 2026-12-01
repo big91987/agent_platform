@@ -6,10 +6,49 @@ from pathlib import Path
 from unittest.mock import patch
 
 import architecture_delta
-from architecture_review import compare_findings, incremental_review
+from architecture_review import compare_findings, incremental_review, rework_handoff
 
 
 class IncrementalReviewTest(unittest.TestCase):
+    def test_rechecks_original_diff_with_rework_evidence_and_corrects_missing_coverage_once(self):
+        baseline = {"kind": "architecture-review", "snapshot": "base", "hashes": {},
+                    "rules": {"findings": []}, "review_checks": []}
+        candidate = {**baseline, "snapshot": "candidate", "hashes": {"src.go": "changed"}}
+        responses = [{"findings": [], "blockers": []},
+                     {"reviewed_paths": ["src.go"], "findings": [], "blockers": []}]
+        requests = []
+
+        def git(*args):
+            return b"@@ -0,0 +1 @@\n+newDependency()" if "diff" in args else b""
+
+        def review(tool, source, batch):
+            requests.append(architecture_delta.review_request(source, batch))
+            return responses[len(requests) - 1]
+
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(architecture_delta, "bundle", side_effect=[baseline, candidate]), \
+                patch.object(architecture_delta, "review_changes", side_effect=review):
+            root = Path(temporary)
+            report = architecture_delta.inspect(root, root, root, git, "base", compare_findings,
+                                                handoff={"review_seq": 3, "summary": "Compare the original helper."})
+        self.assertNotIn("error", report)
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(requests[0]["rework_evidence"]["review_seq"], 3)
+        self.assertEqual(requests[0]["diffs"], requests[1]["diffs"])
+        self.assertIn("response_correction", requests[1])
+        self.assertEqual(report["model_batches"][0]["response"], responses[0])
+        self.assertEqual(report["model_batches"][0]["corrected_response"], responses[1])
+
+    def test_rework_evidence_requires_a_completed_handoff_after_findings(self):
+        review = {"seq": 3, "node_id": "code_review", "status": "completed",
+                  "connector_receipt": {"exit_code": 10, "log": {"truncated": False}}}
+        development = {"seq": 4, "node_id": "development", "status": "completed",
+                       "result": {"route": "next", "summary": "Compare with main."}}
+        failed = {"seq": 6, "node_id": "code_review", "status": "failed"}
+        self.assertIsNone(rework_handoff([development]))
+        self.assertEqual(rework_handoff([review, development, failed]),
+                         {"review_seq": 3, "summary": "Compare with main."})
+
     def test_known_large_context_keeps_related_changes_in_one_request(self):
         candidate = {"snapshot": "candidate", "review_checks": []}
         changes = {"app.ts": "@@ -0,0 +1 @@\n+" + "x" * 100_000,
