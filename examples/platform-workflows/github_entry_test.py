@@ -218,7 +218,7 @@ class EventInputTest(unittest.TestCase):
 
 
 class WorkspaceTest(unittest.TestCase):
-    def test_failed_clone_can_retry_with_configured_transport(self):
+    def test_failed_cache_download_leaves_no_checkout_and_can_retry(self):
         import subprocess
         import tempfile
         from pathlib import Path
@@ -227,28 +227,109 @@ class WorkspaceTest(unittest.TestCase):
         from github_entry import prepare_workspace
 
         with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            work = root / "work"
+            work.mkdir()
+            state = root / "private"
             config = {
                 "repository": "owner/repo",
-                "workspace_root": temporary,
+                "workspace_root": str(work),
+                "state_root": str(state),
                 "git_proxy": "http://localhost:12345",
             }
-            calls = []
+            downloads = []
 
             def run(argv, **kwargs):
                 if "clone" not in argv:
                     return
-                calls.append(argv)
-                if len(calls) == 1:
-                    raise subprocess.TimeoutExpired(argv, 180)
+                if "--bare" in argv:
+                    downloads.append(argv)
+                    if len(downloads) == 1:
+                        Path(argv[-1]).mkdir()
+                        raise subprocess.CalledProcessError(1, argv)
                 Path(argv[-1]).mkdir()
 
             with patch("github_entry.subprocess.run", side_effect=run):
-                with self.assertRaises(subprocess.TimeoutExpired):
+                with self.assertRaises(subprocess.CalledProcessError):
                     prepare_workspace(config, 123)
-                self.assertEqual(list(Path(temporary).iterdir()), [])
+                self.assertEqual(list(work.iterdir()), [])
+                self.assertFalse((state / "checkout.git").exists())
                 result = prepare_workspace(config, 123)
             self.assertTrue(result.is_dir())
-            self.assertIn("http.proxy=http://localhost:12345", calls[-1])
+            self.assertIn("http.proxy=http://localhost:12345", downloads[-1])
+
+    def test_new_issue_reuses_objects_and_checks_out_updated_remote_base(self):
+        import os
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from github_entry import prepare_workspace
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            work = root / "work"
+            work.mkdir()
+            upstream = root / "upstream"
+            remote = "https://github.com/owner/repo.git"
+            real_run = subprocess.run
+            calls = []
+
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-C", str(upstream), *args], text=True, stderr=subprocess.PIPE
+                ).strip()
+
+            real_run(["git", "init", "-q", "-b", "main", str(upstream)], check=True)
+            git("config", "user.name", "Test")
+            git("config", "user.email", "test@example.invalid")
+            git("commit", "--allow-empty", "-qm", "initial")
+            first = git("rev-parse", "HEAD")
+
+            def record(argv, **kwargs):
+                calls.append(argv)
+                return real_run(argv, **kwargs)
+
+            def fail_refresh(argv, **kwargs):
+                if "fetch" in argv:
+                    raise subprocess.CalledProcessError(1, argv)
+                return record(argv, **kwargs)
+
+            config = {
+                "repository": "owner/repo",
+                "workspace_root": str(work),
+                "state_root": str(root / "private"),
+            }
+            env = {
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": f"url.{upstream.as_uri()}.insteadOf",
+                "GIT_CONFIG_VALUE_0": remote,
+            }
+            with patch.dict(os.environ, env):
+                with patch("github_entry.subprocess.run", side_effect=record):
+                    issue_a = prepare_workspace(config, 123)
+                    git("commit", "--allow-empty", "-qm", "advance main")
+                    second = git("rev-parse", "HEAD")
+                with patch("github_entry.subprocess.run", side_effect=fail_refresh):
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        prepare_workspace(config, 124)
+                    self.assertFalse((work / "github-issue-124").exists())
+                with patch("github_entry.subprocess.run", side_effect=record):
+                    issue_b = prepare_workspace(config, 124)
+
+            def read(directory, *args):
+                return subprocess.check_output(
+                    ["git", "-C", str(directory), *args], text=True
+                ).strip()
+
+            self.assertEqual(read(issue_a, "rev-parse", "HEAD"), first)
+            self.assertEqual(read(issue_b, "rev-parse", "HEAD"), second)
+            self.assertEqual(read(issue_b, "rev-parse", "HEAD^"), first)
+            self.assertEqual(read(issue_b, "config", "--get", "remote.origin.url"), remote)
+            self.assertEqual(read(issue_b, "status", "--porcelain"), "")
+            self.assertFalse((issue_b / ".git/objects/info/alternates").exists())
+            self.assertEqual(sum("clone" in argv and remote in argv for argv in calls), 1)
 
     def test_transport_reconfiguration_uses_real_local_checkout_only(self):
         import subprocess
