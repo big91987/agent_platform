@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +9,75 @@ from architecture_review import compare_findings, incremental_review
 
 
 class IncrementalReviewTest(unittest.TestCase):
+    def test_large_diffs_review_every_line_within_request_limit(self):
+        source = {"kind": "architecture-review", "snapshot": "source",
+                  "hashes": {}, "rules": {"findings": []}, "review_checks": []}
+        candidate = {**source, "snapshot": "candidate", "hashes": {"go.mod": "a", "package-lock.json": "b"}}
+        inputs = {"go.mod": "@@ -0,0 +1 @@\n+module example.com/project",
+                  "package-lock.json": "@@ -0,0 +1,100 @@\n" + "\n".join("+" + "库" * 55 for _ in range(100))}
+        requests = []
+
+        def git(*args):
+            return inputs[args[-1]].encode() if "diff" in args else b""
+
+        def model(tool, candidate, batch):
+            request = architecture_delta.review_request(candidate, batch)
+            self.assertLessEqual(len(json.dumps(request, ensure_ascii=False).encode()), 8000)
+            requests.append(batch)
+            return {"reviewed_paths": list(batch), "blockers": [], "findings": []}
+
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.object(architecture_delta, "REQUEST_LIMIT", 8000, create=True), \
+                patch.object(architecture_delta, "bundle", side_effect=[source, candidate]), \
+                patch.object(architecture_delta, "review_changes", side_effect=model):
+            root = Path(temp)
+            report = architecture_delta.inspect(root, root, root, git, "base", compare_findings)
+
+        self.assertNotIn("error", report)
+        self.assertGreater(len(requests), 2)
+        self.assertEqual(len(report["model_batches"]), len(requests))
+        reconstructed = {name: [] for name in inputs}
+        for request in requests:
+            for name, patch_text in request.items():
+                reconstructed[name].append(patch_text)
+        actual = {name: "\n".join(parts) for name, parts in reconstructed.items()}
+        self.assertEqual(actual, architecture_delta.number_changes(inputs)[0])
+
+    def test_model_cannot_cite_a_changed_line_from_another_batch(self):
+        candidate = {"snapshot": "candidate", "review_checks": [{"name": "boundary"}]}
+        diff, changes = architecture_delta.number_changes({
+            "one.go": "@@ -0,0 +1 @@\n+one()",
+            "two.go": "@@ -0,0 +1 @@\n+two()",
+        })
+        result = {"reviewed_paths": ["one.go"], "blockers": [], "findings": [{
+            "check": "boundary", "change_ids": ["C2"], "disposition": "worsened", "reason": "Wrong batch",
+        }]}
+        with self.assertRaisesRegex(ValueError, "causal changed line"):
+            architecture_delta.validate(result, candidate, {"one.go": diff["one.go"]}, changes)
+
+    def test_failed_later_batch_retains_partial_review_without_passing(self):
+        source = {"kind": "architecture-review", "snapshot": "source",
+                  "hashes": {}, "rules": {"findings": []}, "review_checks": []}
+        candidate = {**source, "snapshot": "candidate", "hashes": {"one.go": "a", "two.go": "b"}}
+
+        class Runtime:
+            def git(self, *args):
+                return ("@@ -0,0 +1 @@\n+" + "x" * 4200).encode()
+
+        accepted = {"reviewed_paths": ["one.go"], "blockers": [], "findings": []}
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.object(architecture_delta, "REQUEST_LIMIT", 8000), \
+                patch.object(architecture_delta, "bundle", side_effect=[source, candidate]), \
+                patch.object(architecture_delta, "review_changes", side_effect=[accepted, ValueError("provider response invalid")]) as model:
+            root = Path(temp)
+            code, _, status, summary, errors = incremental_review(root, root, root, Runtime(), "base")
+            report = json.loads((root / "architecture/latest-report.json").read_text())
+
+        self.assertEqual((code, status, summary["regressions"]), (20, "incomplete", 0))
+        self.assertEqual(errors, ["provider response invalid"])
+        self.assertEqual(model.call_count, 2)
+        self.assertEqual([batch["status"] for batch in report["model_batches"]], ["complete", "incomplete"])
+
     def test_existing_context_cannot_be_used_as_causal_change(self):
         candidate = {"snapshot": "candidate", "review_checks": [{"name": "boundary"}]}
         diff, changes = architecture_delta.number_changes({

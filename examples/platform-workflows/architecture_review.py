@@ -586,6 +586,11 @@ def incremental_review(arch, checkout, output, candidate_git, base):
         "advisories": counts["advisory"],
         "unresolved": int(bool(error)),
     }
+    if "model_batch_count" in report:
+        comparison["model_batches"] = {
+            "planned": report["model_batch_count"],
+            "completed": sum(row["status"] == "complete" for row in report["model_batches"]),
+        }
     if error:
         return 20, 2, "incomplete", comparison, [error]
     return (
