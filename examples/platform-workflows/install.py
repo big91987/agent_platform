@@ -384,6 +384,8 @@ def main():
         help="Optional Claude host recheck argv; stdin receives the last failed fixed regression's output.",
     )
     parser.add_argument("--development-browser-command-json", help="Fixed browser checks available inside the Claude development node")
+    parser.add_argument("--project-browser-source", type=Path,
+                        help="Provision locked npm packages and Chromium from this trusted project checkout at install time")
     parser.add_argument("--development-setup-command-json", help="Prepare the project development workspace before Agents start")
     parser.add_argument(
         "--test-timeout-seconds",
@@ -688,9 +690,26 @@ def main():
         verification_command(args.development_setup_command_json)
         if args.development_setup_command_json else development_environment.get("setup")
     )
-    if browser_command or setup_command:
-        if args.template != "claude-delivery" or not (browser_command and setup_command) or recheck_command:
-            parser.error("Configure Claude development setup and browser commands together")
+    browser_runtime = development_environment.get("runtime")
+    if args.project_browser_source:
+        if args.development_setup_command_json:
+            parser.error("Choose a prebuilt browser environment or a workspace setup command")
+        setup_command = None
+    if setup_command and browser_runtime:
+        parser.error("The prebuilt browser environment already prepares the workspace")
+    if browser_command or setup_command or browser_runtime or args.project_browser_source:
+        if (args.template != "claude-delivery" or not browser_command
+                or not (setup_command or browser_runtime or args.project_browser_source) or recheck_command):
+            parser.error("Configure Claude project browser commands and their environment together")
+    if args.project_browser_source:
+        from browser_runtime import provision_runtime
+        destination = args.manifest.resolve().parent / "project-browser"
+        if destination.is_relative_to(root):
+            parser.error("The prebuilt browser environment must be outside task workspaces")
+        browser_runtime = str(provision_runtime(args.project_browser_source.resolve(strict=True), destination))
+    elif browser_runtime:
+        from browser_runtime import check_runtime
+        check_runtime(Path(browser_runtime))
     graph_template = (
         "software-delivery" if args.template == "claude-delivery" else args.template
     )
@@ -754,10 +773,11 @@ def main():
     if browser_command:
         development_browser = installation.apply("tool-servers", "development-browser", {
             "id": args.prefix + "-development-browser", "enabled": True,
-            "name": args.prefix + " · 研发浏览器测试",
+            "name": args.prefix + " · 项目浏览器测试",
             "connection": {"command": sys.executable, "args": [
                 str(HERE / "development_browser.py"), "--workspace-root", str(root),
                 "--command-json", json.dumps(browser_command), "--timeout", str(args.test_timeout_seconds),
+                *(["--browser-runtime", browser_runtime] if browser_runtime else []),
             ], "env_vars": ["PATH"]},
         })
         api.call("POST", "/api/tool-servers/" + development_browser["id"] + "/discover", {})
@@ -838,15 +858,15 @@ def main():
                 "项目不支持选择该场景时沿用正式回归；缺宿主依赖就报告。"
                 "浏览器返工也由宿主启动 Chromium，研发环境无需安装、下载或启动浏览器。"
             )
-        if role == "development" and development_browser:
+        if development_browser and (role == "development" or (role == "qa" and browser_runtime)):
             node["agent"]["tool_servers"] = [{
                 "server_id": development_browser["id"], "tools": ["run"],
                 "approvals": {"run": "auto"},
             }]
             node["agent"]["instructions"] += (
-                "\n\n工作区已准备项目的浏览器依赖。涉及网页且需要在研发时复验，"
-                "直接调用「研发浏览器测试」的 run 工具，结果会回到当前会话。"
-                "依据项目的正式回归和独立验收交付。"
+                "\n\n工作区已准备项目浏览器依赖。需要验证网页时，直接调用「项目浏览器测试」的 run，"
+                "自行选择配置的测试范围，查看本会话的结果。若项目检查产出截图，用原生 Read 打开任务工作区里的 PNG 并检查页面。"
+                "研发验证和独立 QA 各自保留本次证据。"
             )
         if browser and role in ("design", "development", "qa"):
             node["agent"]["tool_servers"] = [
@@ -941,6 +961,8 @@ def main():
                     "--trellis-version",
                     trellis_version,
                 ]
+            if role == "prepare" and browser_runtime:
+                spec["args"] += ["--project-browser-runtime", browser_runtime]
             if role == "prepare" and setup_command:
                 spec["args"] += ["--development-setup-json", json.dumps(setup_command)]
             spec["env_refs"] = proxy_env_refs(
@@ -978,6 +1000,8 @@ def main():
     )
     if browser_command:
         installation.data["development_environment"] = {"browser": browser_command, "setup": setup_command}
+        if browser_runtime:
+            installation.data["development_environment"]["runtime"] = browser_runtime
         installation.save()
     if args.github_config:
         if (

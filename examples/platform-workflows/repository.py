@@ -714,6 +714,7 @@ def main():
     parser.add_argument("--trellis-executable")
     parser.add_argument("--trellis-version")
     parser.add_argument("--development-setup-json")
+    parser.add_argument("--project-browser-runtime", type=Path)
     args = parser.parse_args()
     if args.operation == "review-feedback":
         from architecture_review import review_feedback
@@ -791,6 +792,11 @@ def main():
         result["trellis"] = prepare_trellis(
             workspace, args.trellis_executable, args.trellis_version
         )
+    if args.operation == "prepare" and args.project_browser_runtime:
+        from browser_runtime import prepare_workspace
+
+        prepare_workspace(workspace, args.project_browser_runtime)
+        result["development_setup"] = "ready"
     if args.operation == "prepare" and args.development_setup_json:
         from development_browser import project_environment
 

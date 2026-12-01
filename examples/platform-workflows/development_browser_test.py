@@ -32,3 +32,31 @@ class DevelopmentBrowserTest(unittest.TestCase):
             self.assertTrue(rejected["isError"])
             self.assertFalse(valid["isError"])
             self.assertEqual(json.loads(valid["content"][0]["text"])["output_tail"], "verified\n")
+
+
+class BrowserRuntimeTest(unittest.TestCase):
+    def test_task_preparation_copies_locked_dependencies_without_running_an_installer(self):
+        from browser_runtime import prepare_workspace
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            runtime, workspace = root / "prepared", root / "run"
+            cli = runtime / "node_modules/playwright/cli.js"
+            cli.parent.mkdir(parents=True)
+            cli.write_text("prepared copy")
+            (runtime / "browsers/chromium_headless_shell-test").mkdir(parents=True)
+            workspace.mkdir()
+            for name in ("package.json", "package-lock.json"):
+                (runtime / name).write_text(name)
+                (workspace / name).write_text(name)
+
+            prepare_workspace(workspace, runtime)
+            prepare_workspace(workspace, runtime)
+            installed = workspace / "node_modules/playwright/cli.js"
+            self.assertEqual(installed.read_text(), "prepared copy")
+            installed.write_text("changed in this task")
+            self.assertEqual(cli.read_text(), "prepared copy")
+
+            (workspace / "package-lock.json").write_text("another lock")
+            with self.assertRaisesRegex(ValueError, "dependencies changed"):
+                prepare_workspace(workspace, runtime)

@@ -1,4 +1,4 @@
-"""Run the project's configured browser checks as a tool in the development session."""
+"""Run the project's configured browser checks as a tool in the current Agent session."""
 
 import argparse
 import json
@@ -18,13 +18,19 @@ def project_environment():
     }
 
 
-def run_browser(root, command, timeout):
+def run_browser(root, command, timeout, runtime=None):
     workspace = Path.cwd().resolve()
     if not workspace.is_relative_to(root.resolve(strict=True)):
         raise ValueError("The task workspace is outside the configured root")
+    environment = project_environment()
+    if runtime:
+        from browser_runtime import check_runtime, runtime_environment
+
+        check_runtime(runtime)
+        environment = runtime_environment(runtime)
     with tempfile.TemporaryFile() as output:
         process = subprocess.Popen(
-            command, cwd=workspace, env=project_environment(), stdin=subprocess.DEVNULL,
+            command, cwd=workspace, env=environment, stdin=subprocess.DEVNULL,
             stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
         )
         try:
@@ -46,6 +52,7 @@ def main():
     parser.add_argument("--workspace-root", required=True, type=Path)
     parser.add_argument("--command-json", required=True)
     parser.add_argument("--timeout", type=int, required=True)
+    parser.add_argument("--browser-runtime", type=Path)
     args = parser.parse_args()
     commands = json.loads(args.command_json)
     if not isinstance(commands, dict) or "default" not in commands:
@@ -70,7 +77,7 @@ def main():
             result = {}
         elif method == "tools/list":
             result = {"tools": [{
-                "name": "run", "description": "Run this development workspace's browser checks. Select a configured scope to reproduce a specific failure.",
+                "name": "run", "description": "Run this task workspace's browser checks. Select a configured scope to reproduce a specific failure.",
                 "inputSchema": {"type": "object", "additionalProperties": False,
                                 "properties": {"scope": {"type": "string", "enum": list(commands)}}},
             }]}
@@ -82,7 +89,7 @@ def main():
                 scope = arguments.get("scope", "default")
                 if not isinstance(scope, str) or scope not in commands:
                     raise ValueError("Use one configured browser test scope")
-                result = run_browser(args.workspace_root, commands[scope], args.timeout)
+                result = run_browser(args.workspace_root, commands[scope], args.timeout, args.browser_runtime)
                 code = result["exit_code"]
             except subprocess.TimeoutExpired:
                 result, code = {"error": "Browser checks timed out"}, 1
