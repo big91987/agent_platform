@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +10,19 @@ from architecture_review import compare_findings, incremental_review
 
 
 class IncrementalReviewTest(unittest.TestCase):
+    def test_known_large_context_keeps_related_changes_in_one_request(self):
+        candidate = {"snapshot": "candidate", "review_checks": []}
+        changes = {"app.ts": "@@ -0,0 +1 @@\n+" + "x" * 100_000,
+                   "shared.ts": "@@ -0,0 +1 @@\n+" + "y" * 100_000}
+        with patch.dict(os.environ, {"CODE_REVIEW_URL": "https://api.deepseek.com/chat/completions",
+                                     "CODE_REVIEW_MODEL": "deepseek-flash"}):
+            batches = architecture_delta.review_batches(candidate, changes)
+            self.assertEqual(len(batches), 1)
+            self.assertEqual(batches[0], changes)
+        with patch.dict(os.environ, {"CODE_REVIEW_URL": "https://other.example/chat/completions",
+                                     "CODE_REVIEW_MODEL": "deepseek-flash"}):
+            self.assertEqual(len(architecture_delta.review_batches(candidate, changes)), 2)
+
     def test_large_diffs_review_every_line_within_request_limit(self):
         source = {"kind": "architecture-review", "snapshot": "source",
                   "hashes": {}, "rules": {"findings": []}, "review_checks": []}

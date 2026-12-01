@@ -17,6 +17,19 @@ def encoded_size(value):
     return len(json.dumps(value, ensure_ascii=False).encode())
 
 
+def official_flash(url, model):
+    endpoint = urlsplit(url)
+    return endpoint.scheme == "https" and endpoint.hostname == "api.deepseek.com" and model == "deepseek-flash"
+
+
+def request_limit():
+    # DeepSeek documents a 1M-token text context for this official model.
+    # The byte limit leaves room for instructions and output.
+    if official_flash(os.environ.get("CODE_REVIEW_URL", ""), os.environ.get("CODE_REVIEW_MODEL", "")):
+        return 750_000
+    return REQUEST_LIMIT
+
+
 def bundle(tool, checkout):
     return json.loads(subprocess.check_output(
         [sys.executable, "-I", str(tool / "archcheck.py"), "bundle", "--root", str(checkout)],
@@ -78,7 +91,7 @@ def inspect(tool, checkout, output, git, base, compare_findings):
         if changed and not static_regressions:
             annotated, changes = number_changes(changed)
             candidate = after
-            if encoded_size(review_request(after, annotated)) > REQUEST_LIMIT:
+            if encoded_size(review_request(after, annotated)) > request_limit():
                 candidate = {**after, "incremental_context": review_context(before, after, changed)}
             batches = review_batches(candidate, annotated)
             report["model_batch_count"] = len(batches)
@@ -191,8 +204,10 @@ def split_patch(path, patch, fits):
 
 
 def review_batches(candidate, changed):
+    limit = request_limit()
+
     def fits(batch):
-        return encoded_size(review_request(candidate, batch)) <= REQUEST_LIMIT
+        return encoded_size(review_request(candidate, batch)) <= limit
 
     batches = []
     batch = {}
@@ -210,11 +225,10 @@ def review_batches(candidate, changed):
 
 def review_changes(tool, candidate, changed):
     request = review_request(candidate, changed)
-    if encoded_size(request) > REQUEST_LIMIT:
+    if encoded_size(request) > request_limit():
         raise ValueError("Architecture review request exceeds its byte limit")
     url, token, model = (os.environ["CODE_REVIEW_" + key] for key in ("URL", "TOKEN", "MODEL"))
-    endpoint = urlsplit(url)
-    fast = endpoint.scheme == "https" and endpoint.hostname == "api.deepseek.com" and model == "deepseek-flash"
+    fast = official_flash(url, model)
     transport = (
         Path(__file__).resolve().parents[1] / "arch-template/tool/model_reviewer.py"
         if fast else tool / "model_reviewer.py"
