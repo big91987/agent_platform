@@ -526,7 +526,7 @@ def publish(workspace, run, scoped_docs=False, materials=False, reviewed_source=
     }
 
 
-def regression_input(workspace, run, command, *, include_review_evidence=False):
+def regression_input(workspace, run, command, *, include_review_evidence=False, change_context=None):
     from architecture_review import load_candidate_runtime
 
     runtime = load_candidate_runtime()
@@ -548,6 +548,8 @@ def regression_input(workspace, run, command, *, include_review_evidence=False):
         command=command,
         files=runtime.candidate_snapshot(workspace),
     )
+    if change_context:
+        fingerprint["change_context"] = change_context
     for entry in entries[:]:
         mode, _, raw_path = entry.partition(b"\t")
         path = os.fsdecode(raw_path)
@@ -641,22 +643,42 @@ def run_tests(workspace, run, command, base="main", *, reuse_pass=False, quick_c
         if pending.returncode == 0
         else []
     )
-    digest = regression_input(workspace, run, command) if reuse_pass and not conflicts else None
+    change_context = {}
+    if incremental and any(step.get("node_id", step.get("node")) == "prepare"
+                           for step in run.get("previous_results", [])):
+        from architecture_review import prepared_head
+
+        baseline = prepared_head(run)
+        git(workspace, "cat-file", "-e", baseline + "^{commit}")
+        change_context = {
+            "HARNESS_BASE_COMMIT": baseline,
+            "HARNESS_TASK_DOCUMENTS": task_docs(run),
+        }
+    digest = (
+        regression_input(workspace, run, command, change_context=change_context)
+        if reuse_pass and not conflicts else None
+    )
     if digest:
         original = previous_regression(run, digest)
         if not original:
-            legacy_digest = regression_input(workspace, run, command, include_review_evidence=True)
+            legacy_digest = regression_input(
+                workspace, run, command, include_review_evidence=True, change_context=change_context,
+            )
             original = previous_regression(run, digest, legacy_digest)
         print(json.dumps({
             "fixed_test_input": digest,
             "mode": "reused" if original else "executed",
             **({"test_scope": scope} if quick_command is not None or incremental else {}),
             **({"original_seq": original} if original else {}),
+            **({"base_commit": change_context["HARNESS_BASE_COMMIT"]} if change_context else {}),
         }), flush=True)
         if original:
             return 0
     elif quick_command is not None or incremental:
-        print(json.dumps({"test_scope": scope, "mode": "executed"}), flush=True)
+        header = {"test_scope": scope, "mode": "executed"}
+        if change_context:
+            header["base_commit"] = change_context["HARNESS_BASE_COMMIT"]
+        print(json.dumps(header), flush=True)
     if conflicts:
         branch = branch_for(run)
         if (
@@ -673,10 +695,15 @@ def run_tests(workspace, run, command, base="main", *, reuse_pass=False, quick_c
         print(json.dumps({"integration_resolution_staged": conflicts}), flush=True)
     environment = dict(os.environ)
     environment.pop("GH_TOKEN", None)
+    for key in ("HARNESS_BASE_COMMIT", "HARNESS_TASK_DOCUMENTS"):
+        environment.pop(key, None)
+    environment.update(change_context)
     code = subprocess.run(
         command, cwd=workspace, stdin=subprocess.DEVNULL, env=environment
     ).returncode
-    if code == 0 and digest and regression_input(workspace, run, command) != digest:
+    if code == 0 and digest and regression_input(
+        workspace, run, command, change_context=change_context,
+    ) != digest:
         raise ValueError("Fixed regression inputs changed during execution")
     return code
 

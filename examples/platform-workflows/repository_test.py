@@ -139,6 +139,49 @@ class RepositoryTest(unittest.TestCase):
         self.assertEqual(json.loads(stream.getvalue().splitlines()[0])["test_scope"], "incremental")
         self.assertEqual(marker.read_text(), "quick\nfull\nincremental\n")
 
+    def test_incremental_runner_receives_prepared_base_and_never_reuses_another_base(self):
+        baseline = repo.git(self.workspace, "rev-parse", "HEAD")
+        (self.workspace / "README.md").write_text("Candidate\n")
+        repo.git(self.workspace, "commit", "-am", "candidate")
+        candidate = repo.git(self.workspace, "rev-parse", "HEAD")
+        marker = self.root / "selected"
+        command = [sys.executable, "-c", (
+            "from pathlib import Path; import os; "
+            f"path = Path({str(marker)!r}); "
+            "with_input = os.environ['HARNESS_BASE_COMMIT'] + ' ' + os.environ['HARNESS_TASK_DOCUMENTS']; "
+            "path.open('a').write(with_input + '\\n')"
+        )]
+
+        def prepared(head, *, integrated=None):
+            payload = {"head": head}
+            if integrated:
+                payload["integration_base"] = integrated
+            return {"seq": 1, "node_id": "prepare", "status": "completed", "connector_receipt": {
+                "exit_code": 0, "log": {"truncated": False}, "output": json.dumps(payload),
+            }}
+
+        def execute():
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(repo.run_tests(
+                    self.workspace, self.run, command, incremental=True, reuse_pass=True
+                ), 0)
+            return json.loads(out.getvalue().splitlines()[0])
+
+        self.run["previous_results"] = [prepared(baseline)]
+        with patch.dict(os.environ, {"HARNESS_BASE_COMMIT": "untrusted"}):
+            original = execute()
+        self.assertEqual(original["base_commit"], baseline)
+        self.run["previous_results"].append({"seq": 2, "node_id": "tests", "status": "completed",
+            "result": {"route": "next"}, "connector_receipt": {
+                "kind": "command", "exit_code": 0, "log": {"truncated": False},
+                "output": json.dumps(original),
+            }})
+        self.assertEqual(execute()["original_seq"], 2)
+        self.run["previous_results"].append(prepared(baseline, integrated=candidate))
+        self.assertEqual(execute()["mode"], "executed")
+        docs = repo.task_docs(self.run)
+        self.assertEqual(marker.read_text().splitlines(), [f"{baseline} {docs}", f"{candidate} {docs}"])
+
     def test_prepare_and_publish_preserve_main_and_reject_wrong_branch(self):
         repo.prepare(self.workspace, self.run, "main")
         (self.workspace / "feature.txt").write_text("implemented\n")
