@@ -499,7 +499,7 @@ Agent 的 `turn_timeout_seconds` 限制单轮实际执行；从领取消息开�
 
 Claude 研发和独立 QA 可以在各自会话调用「项目浏览器测试」。安装或升级时用 `--project-browser-source <可信项目检出目录>` 提供项目的 `package.json` 和 `package-lock.json`，用 `--development-browser-command-json` 配置固定测试命令，或配置带 `default` 的范围映射。安装器按锁文件预装 npm 依赖和 Chromium，并实际启动本地页面、抓取 PNG 后才启用环境。相同锁文件的环境会复用；安装时可通过绝对路径 `PLAYWRIGHT_BROWSERS_PATH` 复用管理员已预装的浏览器缓存。新 Run 在准备工作区时仅核对锁文件并复制预装依赖，无需联网安装浏览器。项目锁文件变化时，通过安装器准备新环境。
 
-浏览器缓存被系统清理时，使用同一安装入口重新准备。安装器沿用该环境记录的浏览器缓存位置并补齐缺失的浏览器，无须重装 Agent 的 npm 依赖。下载由 Playwright 报告网络错误，安装器不再用统一的五分钟打断浏览器下载。若官方归档完整但解包停住，通过本次安装的 `PATH` 选择与项目锁定的 Playwright 兼容的 Node，再运行同一入口。此设置仅作用于安装进程。
+浏览器缓存被系统清理时，使用同一安装入口重新准备。安装器沿用该环境记录的浏览器缓存位置并补齐缺失的浏览器，无须重装 Agent 的 npm 依赖。下载由 Playwright 报告网络错误，安装器不再用统一的五分钟打断浏览器下载。若官方归档完整但解包停住，可用与锁定 Playwright 兼容的 Node 运行已安装依赖里的 `node_modules/playwright/cli.js install chromium`，将 `PLAYWRIGHT_BROWSERS_PATH` 指向该环境记录的缓存位置。再用原 npm 工具链运行标准升级，核验真实启动和截图。
 
 两个角色可以各自执行配置的测试范围，用原生 Read 查看项目生成到工作区的 PNG。已有的正式回归及独立 QA 保留。浏览器和测试服务由已注册的固定工具启动，在 macOS 上可使用本地监听和 Chromium 所需的进程通信。Agent 的通用 Bash 权限照常。旧安装可沿用 `--development-setup-command-json`；显式使用 `--project-browser-source` 会切换当前配置，历史 Run 保留原定义。
 
