@@ -66,7 +66,7 @@ def restart(target):
     subprocess.run(["launchctl", "kickstart", "-k", target], check=True, timeout=30)
 
 
-def upgrade(root, source, version, port, activate, confirm_idle, plist):
+def upgrade(root, source, version, port, activate, confirm_idle, plist, expected_installed_digest=None):
     config_path = root / "instance.json"
     config = read_private(config_path)
     binary = root / "agent-platform"
@@ -82,7 +82,9 @@ def upgrade(root, source, version, port, activate, confirm_idle, plist):
         )
     old_binary, old_config = binary.read_bytes(), config_path.read_bytes()
     old_digest = digest(old_binary)
-    if config["build"]["sha256"] != old_digest:
+    if expected_installed_digest is not None and expected_installed_digest != old_digest:
+        raise ValueError("Installed binary does not match the explicitly verified digest")
+    if config["build"]["sha256"] != old_digest and expected_installed_digest is None:
         raise ValueError(
             "Installed binary differs from its recorded digest; inspect drift before upgrading"
         )
@@ -151,8 +153,12 @@ def main():
     p.add_argument("--activate", action="store_true")
     p.add_argument("--upgrade", action="store_true")
     p.add_argument("--confirm-idle", action="store_true")
+    p.add_argument("--expect-installed-sha256",
+                   help="Exact SHA-256 of an independently verified installed binary when the recorded digest is stale")
 
     args = p.parse_args()
+    if args.expect_installed_sha256 and not args.upgrade:
+        p.error("--expect-installed-sha256 requires --upgrade")
     if (
         sys.platform != "darwin"
         or not 1024 <= args.port <= 65535
@@ -171,7 +177,8 @@ def main():
     plist = Path.home() / "Library/LaunchAgents" / (label + ".plist")
     if args.upgrade:
         changed = upgrade(
-            root, source, version, args.port, args.activate, args.confirm_idle, plist
+            root, source, version, args.port, args.activate, args.confirm_idle, plist,
+            args.expect_installed_sha256,
         )
         print(
             json.dumps(

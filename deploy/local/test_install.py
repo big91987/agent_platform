@@ -153,3 +153,12 @@ class InstallTest(unittest.TestCase):
                 binary.write_bytes(b"drift")
                 with self.assertRaisesRegex(ValueError, "recorded digest"):
                     m.upgrade(root, new, {"revision": "new"}, 8797, True, True, plist)
+                with self.assertRaisesRegex(ValueError, "explicitly verified digest"):
+                    m.upgrade(root, new, {"revision": "new"}, 8797, True, True, plist,
+                              m.digest(b"wrong"))
+                self.assertEqual(binary.read_bytes(), b"drift")
+                self.assertTrue(m.upgrade(root, new, {"revision": "new"}, 8797, True, True, plist,
+                                          m.digest(b"drift")))
+                recovered = root / "previous-builds" / m.digest(b"drift")
+                self.assertEqual((recovered / "agent-platform").read_bytes(), b"drift")
+                self.assertEqual(binary.read_bytes(), b"new")
