@@ -52,6 +52,20 @@ def configure(graph, *, browser_recheck=False):
     nodes = {node["id"]: node for node in result["nodes"] if node["id"] != "intake"}
     nodes["tests"]["name"] = "自动化回归"
     nodes["qa"]["name"] = "独立验收"
+    nodes["qa"]["handoff_parameters"] = {"approval": {
+        "enabled": True,
+        "schema": {
+            "type": "object",
+            "required": ["visual_evidence"],
+            "additionalProperties": False,
+            "properties": {
+                "visual_evidence": {"type": "string", "enum": ["before_after", "not_applicable"]},
+                "before": {"type": "array", "items": {"type": "string"}},
+                "after": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+        "instructions": "涉及界面视觉或交互变化时填 before_after，并按相同顺序提交前、后 PNG 路径；同时列入 artifacts。纯非视觉改动填写 not_applicable。",
+    }}
     nodes["approval"] = {
         "id": "approval",
         "name": "人工确认交付",

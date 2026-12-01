@@ -637,6 +637,47 @@ class ClaudeProfileTest(unittest.TestCase):
             ],
         )
 
+    def test_visual_qa_evidence_is_a_pair_of_committed_png_embeds(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            git(root, "init", "-q")
+            git(root, "remote", "add", "origin", "https://github.com/owner/project.git")
+            (root / "app.py").write_text("pass\n")
+            git(root, "add", "--all")
+            candidate = git(root, "write-tree")
+            run = {"run_id": "a" * 32}
+            directory = task_docs(run)
+            before, after = [directory + f"/qa/evidence/{name}.png" for name in ("before", "after")]
+            pr = root / directory / "pr.md"
+            (root / before).parent.mkdir(parents=True)
+            for name in (before, after):
+                (root / name).write_bytes(b"\x89PNG\r\n\x1a\n")
+            url = f"https://raw.githubusercontent.com/owner/project/workflow/{run['run_id']}/"
+            params = {"visual_evidence": "before_after", "before": [before], "after": [after]}
+            run["previous_results"] = [
+                {"node_id": "code_review", "status": "completed", "connector_receipt": {
+                    "exit_code": 0, "output": json.dumps({
+                        "candidate": candidate, "exit_code": 0, "source_unchanged": True,
+                    }),
+                }},
+                {"node_id": "qa", "status": "completed", "result": {
+                    "route": "next", "artifacts": [before, after], "params": params,
+                }},
+            ]
+
+            def verify():
+                git(root, "add", "--all")
+                verify_reviewed_tree(root, run, git(root, "write-tree"))
+
+            pr.write_text(f"![Before]({url}{before})\n[After]({url}{after})\n")
+            with self.assertRaisesRegex(ValueError, "Embed each QA screenshot"):
+                verify()
+            pr.write_text(f"![Before]({url}{before})\n![After]({url}{after})\n")
+            verify()
+            (root / after).write_bytes(b"not an image")
+            with self.assertRaisesRegex(ValueError, "not a PNG"):
+                verify()
+
     def test_reviewed_tree_accepts_evidence_but_rejects_source_changes(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

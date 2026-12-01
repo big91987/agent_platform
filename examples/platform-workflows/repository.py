@@ -381,6 +381,38 @@ class ReviewedSourceChanged(ValueError):
     pass
 
 
+def verify_visual_evidence(workspace, run, tree, qa_result, added_evidence):
+    params = qa_result.get("params") or {}
+    mode = params.get("visual_evidence")
+    if mode in (None, "not_applicable"):
+        return  # Old frozen runs had no visual evidence parameter.
+    before, after = params.get("before"), params.get("after")
+    if (mode != "before_after" or not isinstance(before, list)
+            or not isinstance(after, list) or not before or len(before) != len(after)):
+        raise ValueError("QA must provide paired before and after screenshots")
+    repo_name = remote_repository(git(workspace, "remote", "get-url", "origin"))
+    branch = branch_for(run)
+    pr = task_docs(run) + "/pr.md"
+    body = git(workspace, "show", f"{tree}:{pr}")
+    embedded = set(re.findall(r"!\[[^\]\r\n]*\]\(([^)\s]+)\)", body))
+    declared = set(qa_result.get("artifacts", []))
+    for name in before + after:
+        if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9/._-]+[.]png", name)
+                or name not in declared or name not in added_evidence):
+            raise ValueError("Before and after screenshots must be actual PNG files in this QA handoff")
+        if not {
+            f"https://raw.githubusercontent.com/{repo_name}/{branch}/{name}",
+            f"https://github.com/{repo_name}/blob/{branch}/{name}?raw=true",
+        } & embedded:
+            raise ValueError("Embed each QA screenshot directly in the PR body: " + name)
+    if set(before) & set(after) or len(set(before)) != len(before) or len(set(after)) != len(after):
+        raise ValueError("Before and after screenshots must be distinct files")
+    for name in before + after:
+        output = subprocess.check_output(["git", "-C", str(workspace), "show", f"{tree}:{name}"])
+        if not output.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("QA screenshot is not a PNG: " + name)
+
+
 def verify_reviewed_tree(workspace, run, tree):
     steps = run["previous_results"]
 
@@ -475,6 +507,7 @@ def verify_reviewed_tree(workspace, run, tree):
         raise ValueError(
             "Latest QA handoff has no new evidence for the reviewed candidate"
         )
+    verify_visual_evidence(workspace, run, tree, qa_steps[-1]["result"], added_evidence)
 
 
 def publish(workspace, run, scoped_docs=False, materials=False, reviewed_source=False):
