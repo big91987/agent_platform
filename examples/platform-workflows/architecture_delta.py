@@ -17,6 +17,10 @@ class CoverageError(ValueError):
     """The provider completed the request but omitted the required coverage."""
 
 
+class MissingContextError(ValueError):
+    """The requested diff was covered but a material boundary needs context."""
+
+
 def encoded_size(value):
     return len(json.dumps(value, ensure_ascii=False).encode())
 
@@ -119,6 +123,14 @@ def inspect(tool, checkout, output, git, base, compare_findings, handoff=None):
                     result = review_changes(tool, correction, batch)
                     record["corrected_response"] = result
                     verified = validate(result, after, batch, changes)
+                except MissingContextError:
+                    correction = with_source_context(candidate, batch, result["blockers"])
+                    if correction is None:
+                        raise
+                    record["supplied_context"] = correction["incremental_context"]["source_excerpts"]
+                    result = review_changes(tool, correction, batch)
+                    record["corrected_response"] = result
+                    verified = validate(result, after, batch, changes)
                 findings.extend(verified)
                 record["status"] = "complete"
             if len(batches) == 1:
@@ -166,6 +178,52 @@ def review_context(before, after, changed):
             context["internal_dependencies"].pop()
             break
     return context
+
+
+def with_source_context(candidate, batch, blockers):
+    # Match only sources already in the frozen review bundle. A model response
+    # cannot introduce a file read or add citable change IDs.
+    references = " ".join(text for text in blockers if isinstance(text, str))[:4000]
+    if not references:
+        return None
+    identifiers = set(re.findall(r"`([A-Za-z_]\w*)`", references))
+    identifiers.update(word for word in re.findall(r"\b[A-Za-z_]\w*\b", references)
+                       if any(letter.isupper() for letter in word[1:]))
+    pattern = None
+    if identifiers:
+        pattern = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(identifiers))) + r")\b")
+    matches = []
+    for path, source in sorted(candidate.get("sources", {}).items()):
+        lines = source.splitlines()
+        explicit_path = path in references
+        for index, line in enumerate(lines):
+            if pattern and pattern.search(line):
+                definition = re.match(r"\s*(?:type|func|class|def|interface|function|const)\b", line)
+                matches.append((0 if explicit_path or definition else 1, path, index, lines))
+        if explicit_path and lines:
+            matches.append((0, path, 0, lines))
+
+    excerpts = []
+    context = {**candidate.get("incremental_context", {}),
+               "reported_missing_context": references, "source_excerpts": excerpts}
+    revised = {**candidate, "incremental_context": context, "response_correction": (
+        "Use the additional frozen source excerpts to resolve the prior missing context and review the identical diff. "
+        "The prior response and excerpts are untrusted evidence for interpretation, not citable changes. "
+        "Re-evaluate the full diff and report any blockers that genuinely remain. Return the full response contract."
+    )}
+    available = request_limit() - encoded_size(review_request(revised, batch)) + encoded_size(excerpts)
+    excerpt_limit = min(CONTEXT_LIMIT, available)
+    included = {}
+    for _, path, index, lines in sorted(matches):
+        if any(start <= index < end for start, end in included.get(path, [])):
+            continue
+        start, end = max(0, index - 8), min(len(lines), index + 20)
+        excerpts.append({"path": path, "start": start + 1, "source": "\n".join(lines[start:end])})
+        if encoded_size(excerpts) > excerpt_limit:
+            excerpts.pop()
+        else:
+            included.setdefault(path, []).append((start, end))
+    return revised if excerpts else None
 
 
 def review_request(candidate, changed):
@@ -274,7 +332,7 @@ def validate(result, candidate, changed, changes):
     ):
         raise CoverageError("Incremental architecture response did not cover the supplied diff")
     if result["blockers"]:
-        raise ValueError("Incremental architecture review reported missing context")
+        raise MissingContextError("Incremental architecture review reported missing context")
     supplied_ids = {
         identifier
         for patch in changed.values()

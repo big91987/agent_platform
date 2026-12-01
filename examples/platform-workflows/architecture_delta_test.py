@@ -10,6 +10,38 @@ from architecture_review import compare_findings, incremental_review, rework_han
 
 
 class IncrementalReviewTest(unittest.TestCase):
+    def test_retries_a_blocked_diff_with_matching_frozen_source_context(self):
+        baseline = {"kind": "architecture-review", "snapshot": "base", "hashes": {},
+                    "rules": {"findings": []}, "review_checks": []}
+        candidate = {**baseline, "snapshot": "candidate", "hashes": {"admit.go": "changed"},
+                     "sources": {"routing.go": "type routeSnapshot struct {\n\tModel RouteModel\n}",
+                                 "unrelated.go": "func unrelated() {}"}}
+        blocked = {"reviewed_paths": ["admit.go"], "findings": [],
+                   "blockers": ["The diff does not show how routeSnapshot.Model.Kind is populated."]}
+        requests = []
+
+        def git(*args):
+            return b"@@ -0,0 +1 @@\n+if snapshot.Model.Kind == embedding {}" if "diff" in args else b""
+
+        def review(tool, source, batch):
+            requests.append(architecture_delta.review_request(source, batch))
+            if len(requests) == 1:
+                return blocked
+            return {"reviewed_paths": ["admit.go"], "findings": [], "blockers": []}
+
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(architecture_delta, "bundle", side_effect=[baseline, candidate]), \
+                patch.object(architecture_delta, "review_changes", side_effect=review):
+            root = Path(temporary)
+            report = architecture_delta.inspect(root, root, root, git, "base", compare_findings)
+        self.assertNotIn("error", report)
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(requests[0]["diffs"], requests[1]["diffs"])
+        excerpts = requests[1]["candidate_context"]["source_excerpts"]
+        self.assertEqual(excerpts, [{"path": "routing.go", "start": 1, "source": candidate["sources"]["routing.go"]}])
+        self.assertEqual(report["model_batches"][0]["response"], blocked)
+        self.assertEqual(report["model_batches"][0]["status"], "complete")
+
     def test_rechecks_original_diff_with_rework_evidence_and_corrects_missing_coverage_once(self):
         baseline = {"kind": "architecture-review", "snapshot": "base", "hashes": {},
                     "rules": {"findings": []}, "review_checks": []}
