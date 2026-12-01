@@ -616,7 +616,7 @@ func (e *WorkflowEngine) Resume(c Caller, id string, seq int, message string) er
 	runStatus := "running"
 	if step.ConversationID != "" {
 		nodeStatus = "running"
-	} else if r.Definition.node(step.NodeID).Kind == "approval" {
+	} else if step.Result == nil && r.Definition.node(step.NodeID).Kind == "approval" {
 		nodeStatus, runStatus = "waiting", "waiting"
 	}
 	// Change run state first so Submit can accept a new user input. Failure leaves

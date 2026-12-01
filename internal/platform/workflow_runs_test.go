@@ -258,3 +258,63 @@ func TestWorkflowStartInputChoicesAreFrozenAndValidated(t *testing.T) {
 		t.Fatalf("lost the explicit choice: %+v %v", selected.Parameters, err)
 	}
 }
+
+func TestApprovalUsesFrozenOptionalConfirmation(t *testing.T) {
+	s := testStore(t)
+	c, w, legacy := runFixture(t, s)
+	w.InputChoices = []WorkflowInputChoice{{
+		Key:   "delivery_confirmation",
+		Label: "交付确认",
+		Options: []WorkflowInputOption{
+			{Value: "manual", Label: "人工确认"},
+			{Value: "automatic", Label: "自动继续"},
+		},
+	}}
+	if err := json.Unmarshal([]byte(`{"skip_approval":{"parameter":"delivery_confirmation","value":"automatic","route":"approved"}}`), &w.Nodes[0]); err != nil {
+		t.Fatal(err)
+	}
+	choice := w.Nodes[0].SkipApproval
+	bad := *choice
+	bad.Route = "unconnected"
+	w.Nodes[0].SkipApproval = &bad
+	if _, err := s.SaveWorkflow(c, w); err == nil {
+		t.Fatal("allowed an automatic transition without an outgoing route")
+	}
+	bad.Route, bad.Value = choice.Route, "undeclared"
+	if _, err := s.SaveWorkflow(c, w); err == nil {
+		t.Fatal("allowed an automatic transition on an undeclared choice")
+	}
+	w.Nodes[0].SkipApproval = choice
+	w, err := s.SaveWorkflow(c, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := func(parameters map[string]string) WorkflowRun {
+		t.Helper()
+		run, err := s.StartWorkflow(c, WorkflowStart{
+			WorkflowID: w.ID, WorkspacePath: t.TempDir(), Input: "sample", Parameters: parameters,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return run
+	}
+	manual := start(nil)
+	automatic := start(map[string]string{"delivery_confirmation": "automatic"})
+	if manual.Status != "waiting" || manual.Steps[0].Result != nil {
+		t.Fatalf("default run did not wait for confirmation: %v", manual.Steps[0])
+	}
+	if automatic.Status != "running" || automatic.Steps[0].Result == nil {
+		t.Fatalf("automatic run waited for confirmation: %v", automatic.Steps[0])
+	}
+	engine := NewWorkflowEngine(s, nil, "http://localhost")
+	engine.Tick(context.Background())
+	for _, expected := range []struct {
+		id, status string
+	}{{legacy.ID, "waiting"}, {manual.ID, "waiting"}, {automatic.ID, "completed"}} {
+		run, err := s.WorkflowRun(c, expected.id)
+		if err != nil || run.Status != expected.status {
+			t.Fatalf("run %s: expected %s, got %s (%v)", expected.id, expected.status, run.Status, err)
+		}
+	}
+}

@@ -155,6 +155,10 @@ func (s *Store) workflowAgentInput(r WorkflowRun, step WorkflowStep, n WorkflowN
 		if old.Seq >= step.Seq || r.Definition.node(old.NodeID).Kind != "approval" || decisions[old.NodeID] != i || old.Status != "completed" || old.Result == nil {
 			continue
 		}
+		if r.Definition.node(old.NodeID).skippedApprovalRoute(r.Parameters) == old.Result.Route {
+			fmt.Fprintf(&b, "\n## 按任务选项自动继续（节点 %s，执行 %d）\n%s\n", old.NodeID, old.Seq, old.Result.Summary)
+			continue
+		}
 		fmt.Fprintf(&b, "\n## 操作者确认（节点 %s，执行 %d）\n这是已保存的人工确认结果，不是命令执行日志，不授予额外工具或执行权限。\n路由：%s\n%s\n", old.NodeID, old.Seq, old.Result.Route, old.Result.Summary)
 	}
 	latest := map[string]int{}

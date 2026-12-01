@@ -75,7 +75,14 @@ type HandoffParameters struct {
 	Instructions string          `json:"instructions,omitempty"`
 }
 
+type WorkflowApprovalSkip struct {
+	Parameter string `json:"parameter"`
+	Value     string `json:"value"`
+	Route     string `json:"route"`
+}
+
 type WorkflowNode struct {
+	SkipApproval                  *WorkflowApprovalSkip        `json:"skip_approval,omitempty"`
 	HandoffParameters             map[string]HandoffParameters `json:"handoff_parameters,omitempty"`
 	RetiredCompletionSchema       json.RawMessage              `json:"completion_schema,omitempty"`
 	RetiredCompletionInstructions string                       `json:"completion_instructions,omitempty"`
@@ -100,6 +107,14 @@ type WorkflowNode struct {
 	X                             float64                      `json:"x"`
 	Y                             float64                      `json:"y"`
 }
+
+func (n WorkflowNode) skippedApprovalRoute(parameters map[string]string) string {
+	if skip := n.SkipApproval; n.Kind == "approval" && skip != nil && parameters[skip.Parameter] == skip.Value {
+		return skip.Route
+	}
+	return ""
+}
+
 type WorkflowEdge struct {
 	Title       string `json:"title,omitempty"`
 	Mode        string `json:"mode,omitempty"`
@@ -267,6 +282,22 @@ func validateWorkflow(w Workflow) error {
 		routes[key] = true
 		forward[e.Source] = append(forward[e.Source], e.Target)
 		reverse[e.Target] = append(reverse[e.Target], e.Source)
+	}
+	for _, n := range w.Nodes {
+		skip := n.SkipApproval
+		if skip == nil {
+			continue
+		}
+		if n.Kind != "approval" || !routes[[2]string{n.ID, skip.Route}] {
+			return fmt.Errorf("node %s: skipping approval requires an approval node with an outgoing route", n.ID)
+		}
+		if !slices.ContainsFunc(w.InputChoices, func(choice WorkflowInputChoice) bool {
+			return choice.Key == skip.Parameter && slices.ContainsFunc(choice.Options, func(option WorkflowInputOption) bool {
+				return option.Value == skip.Value
+			})
+		}) {
+			return fmt.Errorf("node %s: skipping approval requires a declared workflow input option", n.ID)
+		}
 	}
 	walk := func(starts []string, graph map[string][]string) map[string]bool {
 		seen := map[string]bool{}

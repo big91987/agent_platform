@@ -574,7 +574,7 @@ func (s *Store) StartWorkflow(c Caller, in WorkflowStart) (WorkflowRun, error) {
 			return zero, e
 		}
 	}
-	r := WorkflowRun{ID: id, Definition: w, Seq: 1}
+	r := WorkflowRun{ID: id, Definition: w, Seq: 1, Parameters: in.Parameters}
 	if e = insertWorkflowStep(tx, r, entry); e != nil {
 		return zero, e
 	}
@@ -607,14 +607,24 @@ func workflowWorkspaceAvailable(tx *sql.Tx, path, exceptID string) error {
 
 func insertWorkflowStep(tx *sql.Tx, r WorkflowRun, nodeID string) error {
 	status, runStatus := "pending", "running"
-	switch r.Definition.node(nodeID).Kind {
+	result := ""
+	node := r.Definition.node(nodeID)
+	switch node.Kind {
 	case "approval":
-		status, runStatus = "waiting", "waiting"
+		if route := node.skippedApprovalRoute(r.Parameters); route != "" {
+			raw, err := json.Marshal(NodeResult{Route: route, Summary: "按任务提交时的选项跳过人工确认。"})
+			if err != nil {
+				return err
+			}
+			result, status = string(raw), "running"
+		} else {
+			status, runStatus = "waiting", "waiting"
+		}
 	case "end":
 		status, runStatus = "completed", "completed"
 	}
 	stamp := now()
-	_, e := tx.Exec(`INSERT INTO workflow_steps(run_id,seq,node_id,status,created,updated) VALUES(?,?,?,?,?,?)`, r.ID, r.Seq, nodeID, status, stamp, stamp)
+	_, e := tx.Exec(`INSERT INTO workflow_steps(run_id,seq,node_id,status,result,created,updated) VALUES(?,?,?,?,?,?,?)`, r.ID, r.Seq, nodeID, status, result, stamp, stamp)
 	if e != nil {
 		return e
 	}

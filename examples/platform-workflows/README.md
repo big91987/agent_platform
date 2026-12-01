@@ -491,6 +491,10 @@ Agent 的 `turn_timeout_seconds` 限制单轮实际执行；从领取消息开�
 
 ## 本机 Claude 分角色研发入口
 
+Claude 研发 Issue 表单的「交付确认」可选「人工确认」（默认）或「自动继续」。自动继续在固定回归、架构审查和独立 QA 通过后跳过人工确认，进入交付说明、源码核验和草稿 PR。选择由入站校验并保存至 Run，编辑 Issue 不会改变已启动的 Run。普通 Issue 省略该项时仍等待人工确认。
+
+升级时先部署支持审批节点 `skip_approval` 的平台二进制，再使用同一工作流清单 `install.py --upgrade`。项目侧从同一导出版本评审升级 `github_entry.py`，用 `install_github_entry.py --upgrade --template claude` 更新表单。保留当前 Runner 和增量选测参数，冻结的旧 Run 沿原定义执行。
+
 `install.py --template claude-delivery` 创建本机研发流程。主线依次为需求、设计、开发、自动化回归、架构审查、独立验收、人工确认、报告、源码核对、发布分支和创建草稿 PR。需求使用产品定义与 batch-grill-me，设计使用架构 Skill，开发和报告无额外 Skill。设计阶段维护与项目实际语言和架构一致的 `architecture.json`，供 archcheck 核对。模板无需 Trellis，浏览器验证使用任务环境内的能力。
 
 项目可保留完整测试命令，并在安装时额外提供 `--quick-test-command-json '["make","verify-quick"]'`。安装后发起表单显示「测试范围」，默认全量。API 在现有 `parameters` 中传 `test_scope: quick` 或 `test_scope: full`。对应的 GitHub Issue 表单由仓库入口读取「测试范围」，旧 Issue 省略时继续全量。快速用例由项目自己的命令维护。模板根据保存的选择执行安装时配置的命令，并在原回执记录实际范围。项目没接快速命令时，显式选择快速会失败提示。发布流程继续使用项目的全量命令。

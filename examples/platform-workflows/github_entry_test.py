@@ -748,6 +748,17 @@ class MaterialEntryTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 issue_parameters({"number": 7, "body": body}, "owner/repo")
 
+    def test_issue_form_freezes_delivery_confirmation(self):
+        from github_entry import issue_parameters
+
+        for label, value in (("人工确认", "manual"), ("自动继续", "automatic")):
+            issue = {"number": 7, "body": f"### 交付确认\r\n\r\n{label}\r\n\r\n### 备注\r\n内容"}
+            self.assertEqual(issue_parameters(issue, "owner/repo")["delivery_confirmation"], value)
+        self.assertNotIn("delivery_confirmation", issue_parameters({"number": 7}, "owner/repo"))
+        for body in ("### 交付确认\n\n未知", "### 交付确认\n自动继续\n### 交付确认\n人工确认"):
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                issue_parameters({"number": 7, "body": body}, "owner/repo")
+
     def test_lost_response_freezes_material_with_original_issue(self):
         import json
         import tempfile

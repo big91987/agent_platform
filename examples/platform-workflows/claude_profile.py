@@ -66,11 +66,20 @@ def configure(graph):
         },
         "instructions": "涉及界面视觉或交互变化时填 before_after，并按相同顺序提交研发产出的前、后 PNG 路径，同时列入 artifacts。纯非视觉改动填写 not_applicable。",
     }}
+    result.setdefault("input_choices", []).append({
+        "key": "delivery_confirmation",
+        "label": "交付确认",
+        "options": [
+            {"value": "manual", "label": "人工确认"},
+            {"value": "automatic", "label": "自动继续"},
+        ],
+    })
     nodes["approval"] = {
         "id": "approval",
         "name": "人工确认交付",
         "kind": "approval",
         "prompt": "核对自动化回归、架构审查和独立验收的同版证据，确认后允许交付。",
+        "skip_approval": {"parameter": "delivery_confirmation", "value": "automatic", "route": "next"},
     }
     for node_id, label in (
         ("code_review", "架构审查"),
