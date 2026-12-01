@@ -466,6 +466,9 @@ func (x *Claude) run(ctx context.Context, c Conversation, m Message, workspace, 
 			answer := map[string]any{"behavior": "deny", "message": "Tool is not authorized"}
 			if req.Request.Subtype == "can_use_tool" {
 				allow, ask := claudeToolDecision(c, filepath.Join(home, "role-plugin"), req.Request.ToolName, req.Request.Input)
+				if !allow && req.Request.ToolName == "WebFetch" && x.workflowGitHubReadAllowed(ctx, c, req.Request.Input) {
+					allow, ask = true, false
+				}
 				if ask && x.Approve != nil {
 					safe, _ := json.Marshal(map[string]any{"platform_permission_request": !strings.HasPrefix(req.Request.ToolName, "mcp__"), "tool": req.Request.ToolName, "arguments": payload(req.Request.Input)})
 					decision, e := x.Approve(ctx, c, m, safe)
