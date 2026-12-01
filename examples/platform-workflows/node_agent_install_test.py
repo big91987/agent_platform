@@ -289,6 +289,20 @@ class NodeAgentInstallTest(unittest.TestCase):
         self.run_install("--upgrade")
         self.assertEqual(self.api.writes, [])
 
+    def test_disabling_command_timeouts_preserves_github_deadlines(self):
+        self.run_install()
+        previous = {c["id"]: c["timeout_seconds"] for c in self.api.objects["connectors"]}
+        self.run_install("--upgrade", "--disable-command-timeouts")
+        for connector in self.api.objects["connectors"]:
+            timeout = -1 if connector["kind"] == "command" else previous[connector["id"]]
+            self.assertEqual(connector["timeout_seconds"], timeout)
+        self.api.writes.clear()
+        self.run_install("--upgrade")
+        self.assertEqual(self.api.writes, [])
+        self.run_install("--upgrade", "--no-disable-command-timeouts")
+        for connector in self.api.objects["connectors"]:
+            self.assertEqual(connector["timeout_seconds"], previous[connector["id"]])
+
     def test_product_e2e_keeps_product_failure_for_review_without_publish(self):
         self.run_install("--template", "product-e2e")
         graph = self.api.objects["workflows"][0]

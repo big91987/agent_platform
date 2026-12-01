@@ -90,7 +90,7 @@ T2 已实现图版本冻结、持久 Run／执行序号、Agent 会话原子创�
 
 ## Connector 执行契约
 
-配置位于工作流页“管理 Connector”，API 为 `/api/connectors`。管理员保存配置；用户必须分别拥有图、Agent 和 Connector 授权。Connector 命令身份（executable、argv、环境引用、仓库等）随 Run 冻结，修改身份仅作用于新 Run；当前授权、启用和工作区范围在每次分发时重新检查。命令时间预算属于管理员运行策略：每次分发时读取当前 Connector 的 1–1800 秒预算，一旦执行开始即固定 deadline，后续配置修改不会延长在途命令；回执记录实际 timeout_seconds，Run 原快照保留。服务凭据只通过环境变量名引用，配置及导出不保存密钥。
+配置位于工作流页“管理 Connector”，API 为 `/api/connectors`。管理员保存配置；用户必须分别拥有图、Agent 和 Connector 授权。Connector 命令身份（executable、argv、环境引用、仓库等）随 Run 冻结，修改身份仅作用于新 Run；当前授权、启用和工作区范围在每次分发时重新检查。命令时间预算属于管理员运行策略：每次分发时读取当前 Connector 的 1–1800 秒预算。本机命令可显式设为 -1 关闭时限，仍支持手动停止。一旦执行开始即固定 deadline，后续配置修改不会延长在途命令；回执记录实际 timeout_seconds，Run 原快照保留。服务凭据只通过环境变量名引用，配置及导出不保存密钥。
 
 首版操作：
 

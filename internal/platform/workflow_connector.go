@@ -104,7 +104,13 @@ func (e *WorkflowEngine) startConnector(ctx context.Context, c Caller, r Workflo
 	if err = e.recordWorkflowAction(r, step, raw, recoverOnly); err != nil {
 		return err
 	}
-	callCtx, cancel := context.WithTimeout(ctx, time.Duration(v.TimeoutSeconds)*time.Second)
+	var callCtx context.Context
+	var cancel context.CancelFunc
+	if v.Kind == "command" && v.TimeoutSeconds == -1 {
+		callCtx, cancel = context.WithCancel(ctx)
+	} else {
+		callCtx, cancel = context.WithTimeout(ctx, time.Duration(v.TimeoutSeconds)*time.Second)
+	}
 	e.connectorJobs[r.ID] = workflowConnectorJob{seq: step.Seq, cancel: cancel}
 	e.connectorWG.Add(1)
 	go func() {

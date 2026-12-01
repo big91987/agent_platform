@@ -459,6 +459,10 @@ def main():
         "--disable-agent-timeouts", action="store_true",
         help="Disable Agent turn and continuation time limits on the installed workflow for future Runs",
     )
+    parser.add_argument(
+        "--disable-command-timeouts", action=argparse.BooleanOptionalAction, default=None,
+        help="Disable the deadline applied to local command Connectors",
+    )
     browser_skill = parser.add_mutually_exclusive_group()
     browser_skill.add_argument(
         "--browser-skill",
@@ -518,8 +522,10 @@ def main():
     parser.add_argument("--prepare-browser", action="store_true")
     parser.add_argument("--trellis-executable", default=shutil.which("trellis"))
     args = parser.parse_args()
-    if args.disable_agent_timeouts and args.agent_turn_timeout is not None:
-        parser.error("Choose --disable-agent-timeouts or --agent-turn-timeout")
+    if args.disable_agent_timeouts and (
+        args.agent_turn_timeout is not None or args.disable_command_timeouts is not None
+    ):
+        parser.error("--disable-agent-timeouts is a standalone upgrade")
     if (
         args.agent_turn_timeout is not None
         and not 0 <= args.agent_turn_timeout <= 86400
@@ -940,6 +946,13 @@ def main():
                 command = review_command
                 spec["timeout_seconds"] = 1800
                 spec["failure_exit_codes"] = [10]
+            prior_timeout = installation.data["objects"].get(
+                "connector-" + role, {}
+            ).get("spec", {}).get("timeout_seconds")
+            if args.disable_command_timeouts or (
+                args.disable_command_timeouts is None and prior_timeout == -1
+            ):
+                spec["timeout_seconds"] = -1
             if role == "publish_check":
                 command = [str(HERE / "repository.py"), "check-reviewed"]
                 spec["failure_exit_codes"] = [10]

@@ -555,6 +555,44 @@ func TestConnectorTimeoutRecoveryKeepsIdentityAndRequiresExplicitReturn(t *testi
 	}
 }
 
+func TestConnectorWithoutDeadlineRunsAndKeepsManualStop(t *testing.T) {
+	s := testStore(t)
+	c, config, w, dir := connectorFixture(t, s, Connector{
+		Name: "without deadline", Kind: "command", Enabled: true,
+		Executable: "/bin/sh", Args: []string{"-c", "sleep 1.1; printf finished"}, TimeoutSeconds: 1,
+	})
+	r, err := s.StartWorkflow(c, WorkflowStart{WorkflowID: w.ID, Input: "test", WorkspacePath: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.TimeoutSeconds = -1
+	config, err = s.SaveConnector(c, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := NewWorkflowEngine(s, nil, "")
+	r = waitConnectorRun(t, engine, r.ID, "completed")
+	receipt := r.Steps[0].Receipt
+	if receipt == nil || receipt.TimeoutSeconds != -1 || receipt.Output != "finished" ||
+		receipt.ExitCode == nil || *receipt.ExitCode != 0 ||
+		r.Connectors[config.ID].TimeoutSeconds != 1 {
+		t.Fatalf("expected no deadline with frozen history: %+v", receipt)
+	}
+	config.Args = []string{"-c", "sleep 60"}
+	if _, err := s.SaveConnector(c, config); err != nil {
+		t.Fatal(err)
+	}
+	r, err = s.StartWorkflow(c, WorkflowStart{WorkflowID: w.ID, Input: "test stop", WorkspacePath: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine.Tick(context.Background())
+	if err := engine.Stop(c, r.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	waitConnectorRun(t, engine, r.ID, "stopped")
+}
+
 func TestConnectorPullRequestReworkUpdatesOwnedPRAndRecoversLostResponse(t *testing.T) {
 	t.Setenv("PR_REWORK_TOKEN", "test-only-token")
 	original := githubClient

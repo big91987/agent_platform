@@ -483,7 +483,9 @@ Agent 的 `turn_timeout_seconds` 限制单轮实际执行；从领取消息开�
 
 标准安装器的 `--agent-turn-timeout SECONDS` 为本次安装的 Agent 节点显式设置单轮超时；升级时省略则保留原值，0 关闭。
 
-用原安装参数追加 `--upgrade --disable-agent-timeouts`，可关闭已安装工作流中 Agent 节点的单轮执行和持续推进时限。这次操作只保存供新 Run 使用的定义版本，可以在原 Run 执行期间应用。已启动 Run 仍按它自己的冻结版本执行。固定命令、外部服务和项目测试使用各自的时限。
+用原安装参数追加 `--upgrade --disable-agent-timeouts`，可关闭已安装工作流中 Agent 节点的单轮执行和持续推进时限。这次操作只保存供新 Run 使用的定义版本，可以在原 Run 执行期间应用。已启动 Run 仍按它自己的冻结版本执行。
+
+支持本机命令无限时执行的平台版本，可以在空闲时用原安装参数添加 `--upgrade --disable-command-timeouts`，关闭固定命令 Connector 的外层时限。该配置随安装保留，可在 Connector 配置中查看。手动停止、GitHub 请求和项目自身的测试时限继续按各自规则执行。
 
 ## 本机 Claude 分角色研发入口
 

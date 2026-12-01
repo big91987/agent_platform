@@ -128,7 +128,8 @@ func validateConnector(v Connector) error {
 	if strings.TrimSpace(v.Name) == "" || len(v.Name) > 200 {
 		return errors.New("connector name required (up to 200 bytes)")
 	}
-	if v.TimeoutSeconds < 1 || v.TimeoutSeconds > 1800 {
+	unlimitedCommand := v.Kind == "command" && v.TimeoutSeconds == -1
+	if !unlimitedCommand && (v.TimeoutSeconds < 1 || v.TimeoutSeconds > 1800) {
 		return errors.New("timeout_seconds must be 1–1800")
 	}
 	if !filepath.IsAbs(v.WorkspaceRoot) {
