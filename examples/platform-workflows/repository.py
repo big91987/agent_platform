@@ -713,6 +713,7 @@ def main():
     parser.add_argument("--reuse-passed-tests", action="store_true")
     parser.add_argument("--trellis-executable")
     parser.add_argument("--trellis-version")
+    parser.add_argument("--development-setup-json")
     args = parser.parse_args()
     if args.operation == "review-feedback":
         from architecture_review import review_feedback
@@ -790,6 +791,17 @@ def main():
         result["trellis"] = prepare_trellis(
             workspace, args.trellis_executable, args.trellis_version
         )
+    if args.operation == "prepare" and args.development_setup_json:
+        from development_browser import project_environment
+
+        setup = subprocess.run(
+            json.loads(args.development_setup_json), cwd=workspace, env=project_environment(),
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+        if setup.returncode:
+            sys.stderr.buffer.write(setup.stdout[-12_000:])
+            raise SystemExit(setup.returncode)
+        result["development_setup"] = "ready"
     print(json.dumps(result, ensure_ascii=False))
 
 

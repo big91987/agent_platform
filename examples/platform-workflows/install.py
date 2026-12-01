@@ -62,6 +62,17 @@ def verification_command(value):
     return command
 
 
+def browser_commands(value):
+    commands = json.loads(value)
+    if isinstance(commands, list):
+        return {"default": verification_command(value)}
+    if not isinstance(commands, dict) or "default" not in commands or any(
+        not re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", scope) for scope in commands
+    ):
+        raise ValueError("Browser commands must include a default scope")
+    return {scope: verification_command(json.dumps(command)) for scope, command in commands.items()}
+
+
 def repository_command(role, repository, base, test_command):
     command = [
         str(HERE / "repository.py"),
@@ -372,6 +383,8 @@ def main():
         "--browser-recheck-command-json",
         help="Optional Claude host recheck argv; stdin receives the last failed fixed regression's output.",
     )
+    parser.add_argument("--development-browser-command-json", help="Fixed browser checks available inside the Claude development node")
+    parser.add_argument("--development-setup-command-json", help="Prepare the project development workspace before Agents start")
     parser.add_argument(
         "--test-timeout-seconds",
         type=int,
@@ -666,6 +679,18 @@ def main():
         args.git_proxy = (prior_entry or {}).get("config", {}).get("git_proxy", "")
     check_upgrade_runs(api, installation)
     installation.check("workflows", workflow_key)
+    development_environment = installation.data.get("development_environment", {})
+    browser_command = (
+        browser_commands(args.development_browser_command_json)
+        if args.development_browser_command_json else development_environment.get("browser")
+    )
+    setup_command = (
+        verification_command(args.development_setup_command_json)
+        if args.development_setup_command_json else development_environment.get("setup")
+    )
+    if browser_command or setup_command:
+        if args.template != "claude-delivery" or not (browser_command and setup_command) or recheck_command:
+            parser.error("Configure Claude development setup and browser commands together")
     graph_template = (
         "software-delivery" if args.template == "claude-delivery" else args.template
     )
@@ -683,9 +708,11 @@ def main():
         from claude_profile import configure, review_connector
 
         previous_recheck = installation.data["objects"].get("connector-browser_recheck")
-        if recheck_command is None and previous_recheck:
+        if not browser_command and recheck_command is None and previous_recheck:
             recheck_command = verification_command(previous_recheck["spec"]["args"][-1])
         graph = configure(graph, browser_recheck=recheck_command is not None)
+        if setup_command:
+            next(node for node in graph["nodes"] if node["id"] == "prepare")["name"] = "准备分支和研发环境"
     previous_nodes = {node["id"]: node for node in prior_graph.get("nodes", [])}
     prior_configs = {}
     for node in graph["nodes"]:
@@ -723,6 +750,17 @@ def main():
     if args.browser_evidence.resolve().is_relative_to(root):
         parser.error("browser evidence must be outside task workspaces")
     browser = None
+    development_browser = None
+    if browser_command:
+        development_browser = installation.apply("tool-servers", "development-browser", {
+            "id": args.prefix + "-development-browser", "enabled": True,
+            "name": args.prefix + " · 研发浏览器测试",
+            "connection": {"command": sys.executable, "args": [
+                str(HERE / "development_browser.py"), "--workspace-root", str(root),
+                "--command-json", json.dumps(browser_command), "--timeout", str(args.test_timeout_seconds),
+            ], "env_vars": ["PATH"]},
+        })
+        api.call("POST", "/api/tool-servers/" + development_browser["id"] + "/discover", {})
     if args.template != "claude-delivery":
         browser = install_shared_browser(
             api,
@@ -799,6 +837,16 @@ def main():
                 "宿主返回后看本次复验回执，复验通过后交正式回归。失败时按实际证据修复。"
                 "项目不支持选择该场景时沿用正式回归；缺宿主依赖就报告。"
                 "浏览器返工也由宿主启动 Chromium，研发环境无需安装、下载或启动浏览器。"
+            )
+        if role == "development" and development_browser:
+            node["agent"]["tool_servers"] = [{
+                "server_id": development_browser["id"], "tools": ["run"],
+                "approvals": {"run": "auto"},
+            }]
+            node["agent"]["instructions"] += (
+                "\n\n工作区已准备项目的浏览器依赖。涉及网页且需要在研发时复验，"
+                "直接调用「研发浏览器测试」的 run 工具，结果会回到当前会话。"
+                "依据项目的正式回归和独立验收交付。"
             )
         if browser and role in ("design", "development", "qa"):
             node["agent"]["tool_servers"] = [
@@ -893,6 +941,8 @@ def main():
                     "--trellis-version",
                     trellis_version,
                 ]
+            if role == "prepare" and setup_command:
+                spec["args"] += ["--development-setup-json", json.dumps(setup_command)]
             spec["env_refs"] = proxy_env_refs(
                 installation.data["objects"]
                 .get("connector-" + role, {})
@@ -926,6 +976,9 @@ def main():
         workflow_key,
         graph,
     )
+    if browser_command:
+        installation.data["development_environment"] = {"browser": browser_command, "setup": setup_command}
+        installation.save()
     if args.github_config:
         if (
             args.template not in ("software-delivery", "claude-delivery")

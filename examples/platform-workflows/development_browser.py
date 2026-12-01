@@ -1,0 +1,99 @@
+"""Run the project's configured browser checks as a tool in the development session."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+
+
+def project_environment():
+    return {
+        k: v for k, v in os.environ.items()
+        if k in {"PATH", "HOME", "USER", "TMPDIR", "LANG", "PLAYWRIGHT_BROWSERS_PATH",
+                 "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "GOCACHE"}
+    }
+
+
+def run_browser(root, command, timeout):
+    workspace = Path.cwd().resolve()
+    if not workspace.is_relative_to(root.resolve(strict=True)):
+        raise ValueError("The task workspace is outside the configured root")
+    with tempfile.TemporaryFile() as output:
+        process = subprocess.Popen(
+            command, cwd=workspace, env=project_environment(), stdin=subprocess.DEVNULL,
+            stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
+        )
+        try:
+            code = process.wait(timeout=timeout)
+        finally:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+        size = output.tell()
+        output.seek(max(0, size - 12_000))
+        return {"exit_code": code, "output_tail": output.read().decode(errors="replace"),
+                "output_truncated": size > 12_000}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workspace-root", required=True, type=Path)
+    parser.add_argument("--command-json", required=True)
+    parser.add_argument("--timeout", type=int, required=True)
+    args = parser.parse_args()
+    commands = json.loads(args.command_json)
+    if not isinstance(commands, dict) or "default" not in commands:
+        parser.error("Expected the administrator-configured browser commands")
+
+    def stop(signum, _):
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGHUP, stop)
+    for line in sys.stdin:
+        request = json.loads(line)
+        if "id" not in request:
+            continue
+        method = request.get("method")
+        params = request.get("params", {})
+        error = None
+        if method == "initialize":
+            result = {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
+                      "serverInfo": {"name": "development-browser", "version": "1"}}
+        elif method == "ping":
+            result = {}
+        elif method == "tools/list":
+            result = {"tools": [{
+                "name": "run", "description": "Run this development workspace's browser checks. Select a configured scope to reproduce a specific failure.",
+                "inputSchema": {"type": "object", "additionalProperties": False,
+                                "properties": {"scope": {"type": "string", "enum": list(commands)}}},
+            }]}
+        elif method == "tools/call" and params.get("name") == "run":
+            arguments = params.get("arguments") or {}
+            try:
+                if not isinstance(arguments, dict) or set(arguments) - {"scope"}:
+                    raise ValueError("Use one configured browser test scope")
+                scope = arguments.get("scope", "default")
+                if not isinstance(scope, str) or scope not in commands:
+                    raise ValueError("Use one configured browser test scope")
+                result = run_browser(args.workspace_root, commands[scope], args.timeout)
+                code = result["exit_code"]
+            except subprocess.TimeoutExpired:
+                result, code = {"error": "Browser checks timed out"}, 1
+            except (OSError, ValueError) as exc:
+                result, code = {"error": str(exc)}, 1
+            result = {"content": [{"type": "text", "text": json.dumps(result)}], "isError": code != 0}
+        else:
+            error = {"code": -32601, "message": "Unsupported tool method or input"}
+        response = {"error": error} if error else {"result": result}
+        print(json.dumps({"jsonrpc": "2.0", "id": request["id"], **response}), flush=True)
+
+
+if __name__ == "__main__":
+    main()
