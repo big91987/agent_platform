@@ -102,7 +102,6 @@ def review_changes(tool, candidate, changed):
         "review_checks": candidate["review_checks"],
         "diffs": changed,
         "response_contract": {
-            "snapshot": candidate["snapshot"],
             "reviewed_paths": list(changed),
             "blockers": ["short explanation if the change cannot be evaluated; otherwise []"],
             "findings": [{
@@ -133,8 +132,8 @@ def review_changes(tool, candidate, changed):
 def validate(result, candidate, changed, changes):
     if (
         not isinstance(result, dict)
-        or not {"snapshot", "reviewed_paths", "blockers", "findings"} <= set(result)
-        or result["snapshot"] != candidate["snapshot"]
+        or not {"reviewed_paths", "blockers", "findings"} <= set(result)
+        or result.get("snapshot", candidate["snapshot"]) != candidate["snapshot"]
         or not isinstance(result["reviewed_paths"], list)
         or sorted(result["reviewed_paths"]) != sorted(changed)
         or not isinstance(result["blockers"], list)

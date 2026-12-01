@@ -18,7 +18,7 @@ class IncrementalReviewTest(unittest.TestCase):
             "check": "boundary", "change_ids": ["unchanged()"],
             "disposition": "new_or_extended", "reason": "Existing call",
         }
-        result = {"type": "review", "snapshot": "candidate", "reviewed_paths": ["src.go"],
+        result = {"type": "review", "reviewed_paths": ["src.go"],
                   "blockers": [], "findings": [finding]}
         with self.assertRaisesRegex(ValueError, "causal changed line"):
             architecture_delta.validate(result, candidate, diff, changes)
@@ -31,6 +31,9 @@ class IncrementalReviewTest(unittest.TestCase):
             {"path": "src.go", "line": "+\tpassDependency()"},
         ])
         self.assertEqual(advisory["disposition"], "advisory")
+        result["snapshot"] = "old"
+        with self.assertRaisesRegex(ValueError, "did not cover"):
+            architecture_delta.validate(result, candidate, diff, changes)
 
     def test_static_no_change_needs_no_model_and_failures_do_not_route_to_development(self):
         source = {
