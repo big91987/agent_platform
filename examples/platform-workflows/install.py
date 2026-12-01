@@ -2,6 +2,7 @@
 """Install the example through public APIs; never edit platform persistence."""
 
 import argparse
+import copy
 import http.cookiejar
 import json
 import os
@@ -337,6 +338,22 @@ def check_upgrade_runs(api, installation):
             )
 
 
+def disable_agent_timeouts(installation, key):
+    saved = installation.data["objects"].get(key)
+    if not installation.upgrade or not saved:
+        raise ValueError("Disabling Agent timeouts requires an installed workflow and --upgrade")
+    graph = copy.deepcopy(saved["spec"])
+    for node in graph["nodes"]:
+        if node["kind"] == "agent":
+            if not node.get("agent"):
+                raise ValueError("Disabling Agent timeouts requires inline Agent configuration")
+            node["agent"]["turn_timeout_seconds"] = 0
+            node["execution_timeout_seconds"] = 0
+    # Only the editable workflow revision is written. Run snapshots,
+    # shared execution assets and connector definitions are untouched.
+    return installation.apply("workflows", key, graph)
+
+
 def retire_project_browser(api, installation):
     saved = installation.data["objects"].get("browser")
     if not saved or saved["id"] == "browser-validation":
@@ -438,6 +455,10 @@ def main():
         default=None,
         help="Per-turn Agent execution limit in seconds (0 disables); preserve on upgrade",
     )
+    parser.add_argument(
+        "--disable-agent-timeouts", action="store_true",
+        help="Disable Agent turn and continuation time limits on the installed workflow for future Runs",
+    )
     browser_skill = parser.add_mutually_exclusive_group()
     browser_skill.add_argument(
         "--browser-skill",
@@ -497,6 +518,8 @@ def main():
     parser.add_argument("--prepare-browser", action="store_true")
     parser.add_argument("--trellis-executable", default=shutil.which("trellis"))
     args = parser.parse_args()
+    if args.disable_agent_timeouts and args.agent_turn_timeout is not None:
+        parser.error("Choose --disable-agent-timeouts or --agent-turn-timeout")
     if (
         args.agent_turn_timeout is not None
         and not 0 <= args.agent_turn_timeout <= 86400
@@ -616,6 +639,11 @@ def main():
         },
         args.upgrade,
     )
+    workflow_key = "workflow" if args.template == "software-delivery" else args.template
+    if args.disable_agent_timeouts:
+        workflow = disable_agent_timeouts(installation, workflow_key)
+        print(api.url + "/workflows/" + workflow["id"])
+        return
     if args.template == "claude-delivery":
         from asset_snapshot import snapshot, snapshot_arch
 
@@ -650,7 +678,6 @@ def main():
             .get("spec", {})
             .get("token_env", args.token_env)
         )
-    workflow_key = "workflow" if args.template == "software-delivery" else args.template
     prior_graph = installation.data["objects"].get(workflow_key, {}).get("spec", {})
     prior_test_args = installation.data["objects"].get("connector-tests", {}).get("spec", {}).get("args", [])
     incremental = args.incremental_only
@@ -865,7 +892,10 @@ def main():
             ]
         node["allow_user_input"] = True
         node["continuation_limit"] = 3
-        node["execution_timeout_seconds"] = 14400
+        node["execution_timeout_seconds"] = (
+            previous_nodes[node["id"]].get("execution_timeout_seconds", 0)
+            if node["id"] in previous_nodes else 14400
+        )
     if args.template == "claude-delivery":
         review_command, review_refs = review_connector(
             args.arch_tool_root, args.review_model_prefix, args.arch_digest

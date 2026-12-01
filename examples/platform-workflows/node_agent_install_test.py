@@ -263,6 +263,32 @@ class NodeAgentInstallTest(unittest.TestCase):
             if node["kind"] == "agent":
                 self.assertEqual(node["agent"].get("turn_timeout_seconds", 0), 0)
 
+    def test_disabling_agent_timeouts_only_updates_the_future_graph(self):
+        self.run_install()
+        current = self.api.objects["workflows"][0]
+        self.api.runs.append({
+            "id": "live", "status": "running", "workflow_id": current["id"],
+            "definition": copy.deepcopy(current),
+        })
+        original_run = copy.deepcopy(self.api.runs[0])
+        self.api.writes.clear()
+        self.run_install("--upgrade", "--disable-agent-timeouts")
+        expected = copy.deepcopy(current)
+        expected["revision"] += 1
+        for node in expected["nodes"]:
+            if node["kind"] == "agent":
+                node["agent"]["turn_timeout_seconds"] = 0
+                node["execution_timeout_seconds"] = 0
+        self.assertEqual(self.api.objects["workflows"], [expected])
+        self.assertEqual(self.api.runs, [original_run])
+        self.assertEqual(len(self.api.writes), 1)
+        self.api.writes.clear()
+        self.run_install("--upgrade", "--disable-agent-timeouts")
+        self.assertEqual(self.api.writes, [])
+        self.api.runs.clear()
+        self.run_install("--upgrade")
+        self.assertEqual(self.api.writes, [])
+
     def test_product_e2e_keeps_product_failure_for_review_without_publish(self):
         self.run_install("--template", "product-e2e")
         graph = self.api.objects["workflows"][0]

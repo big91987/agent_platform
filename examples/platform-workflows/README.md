@@ -483,6 +483,8 @@ Agent 的 `turn_timeout_seconds` 限制单轮实际执行；从领取消息开�
 
 标准安装器的 `--agent-turn-timeout SECONDS` 为本次安装的 Agent 节点显式设置单轮超时；升级时省略则保留原值，0 关闭。
 
+用原安装参数追加 `--upgrade --disable-agent-timeouts`，可关闭已安装工作流中 Agent 节点的单轮执行和持续推进时限。这次操作只保存供新 Run 使用的定义版本，可以在原 Run 执行期间应用。已启动 Run 仍按它自己的冻结版本执行。固定命令、外部服务和项目测试使用各自的时限。
+
 ## 本机 Claude 分角色研发入口
 
 `install.py --template claude-delivery` 创建本机研发流程。主线依次为需求、设计、开发、自动化回归、架构审查、独立验收、人工确认、报告、源码核对、发布分支和创建草稿 PR。需求使用产品定义与 batch-grill-me，设计使用架构 Skill，开发和报告无额外 Skill。设计阶段维护与项目实际语言和架构一致的 `architecture.json`，供 archcheck 核对。模板无需 Trellis，浏览器验证使用任务环境内的能力。
