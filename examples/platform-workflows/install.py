@@ -730,7 +730,7 @@ def main():
         if not browser_command and recheck_command is None and previous_recheck:
             recheck_command = verification_command(previous_recheck["spec"]["args"][-1])
         graph = configure(graph, browser_recheck=recheck_command is not None)
-        if setup_command:
+        if setup_command or browser_runtime:
             next(node for node in graph["nodes"] if node["id"] == "prepare")["name"] = "准备分支和研发环境"
     previous_nodes = {node["id"]: node for node in prior_graph.get("nodes", [])}
     prior_configs = {}
