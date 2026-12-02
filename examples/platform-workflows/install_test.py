@@ -281,6 +281,14 @@ class RoleInstructionsTest(unittest.TestCase):
         self.assertIn("make verify", role)
         self.assertNotIn("{{handoff}}", role)
 
+    def test_claude_stages_receive_the_same_configured_verification_entry(self):
+        common = (install.HERE / "prompts/claude-common.md").read_text()
+        command = "make verify-change"
+        for stage in ("requirements", "design", "development", "qa"):
+            with self.subTest(stage=stage):
+                rendered = install.stage_instructions(stage, common, command, "claude-delivery")
+                self.assertEqual(rendered.count(command), 1)
+
     def test_collaboration_fixture_does_not_inherit_software_delivery_contract(self):
         role = install.stage_instructions(
             "collaboration", "研发专属约定", "make verify"
