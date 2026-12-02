@@ -19,6 +19,8 @@ type nativeProcess struct {
 	Identity string `json:"identity"`
 }
 
+var errNativeProcessNonce = errors.New("native process nonce does not match")
+
 func processIdentity(pid int, nonce string) (string, error) {
 	raw, err := exec.Command("ps", "-ww", "-p", strconv.Itoa(pid), "-o", "lstart=", "-o", "pgid=", "-o", "args=").Output()
 	if err != nil {
@@ -26,7 +28,7 @@ func processIdentity(pid int, nonce string) (string, error) {
 	}
 	identity := strings.TrimSpace(string(raw))
 	if !strings.Contains(identity, nonce) {
-		return "", errors.New("native process nonce does not match")
+		return "", errNativeProcessNonce
 	}
 	group, err := syscall.Getpgid(pid)
 	if err != nil || group != pid {
@@ -35,7 +37,20 @@ func processIdentity(pid int, nonce string) (string, error) {
 	return identity, nil
 }
 func registerProcess(home string, pid int, nonce string) error {
-	identity, err := processIdentity(pid, nonce)
+	// A new supervisor cannot dispatch work until we persist its identity and
+	// release stdin. Allow its arguments to become visible to ps. Reconciliation
+	// of previously launched processes still uses one exact identity check.
+	var identity string
+	var err error
+	for attempt := 0; attempt < 4; attempt++ {
+		if attempt > 0 {
+			time.Sleep(25 * time.Millisecond)
+		}
+		identity, err = processIdentity(pid, nonce)
+		if !errors.Is(err, errNativeProcessNonce) {
+			break
+		}
+	}
 	if err != nil {
 		return err
 	}

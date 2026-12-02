@@ -13,6 +13,83 @@ import (
 	"time"
 )
 
+func TestRegisterProcessResamplesMissingLaunchArguments(t *testing.T) {
+	ps, err := exec.LookPath("ps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name          string
+		alwaysMissing bool
+	}{
+		{name: "launch arguments appear on the second sample"},
+		{name: "wrong identity must never register", alwaysMissing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			first := filepath.Join(home, "sampled")
+			proxy := `#!/bin/sh
+if [ "$AGENT_PLATFORM_PS_ALWAYS_MISSING" = "true" ] || [ ! -f "$AGENT_PLATFORM_PS_FIRST_SAMPLE" ]; then
+    : > "$AGENT_PLATFORM_PS_FIRST_SAMPLE"
+    printf '%s\n' 'sh'
+    exit 0
+fi
+exec "$AGENT_PLATFORM_REAL_PS" "$@"
+`
+			if err := os.WriteFile(filepath.Join(home, "ps"), []byte(proxy), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("AGENT_PLATFORM_REAL_PS", ps)
+			t.Setenv("AGENT_PLATFORM_PS_FIRST_SAMPLE", first)
+			t.Setenv("AGENT_PLATFORM_PS_ALWAYS_MISSING", strconv.FormatBool(tc.alwaysMissing))
+			t.Setenv("PATH", home+string(os.PathListSeparator)+os.Getenv("PATH"))
+			nonce := "agent-platform-run-" + newID()
+			// A real supervisor waits on stdin without executing a workload.
+			child := exec.Command("/bin/sh", "-c", "IFS= read -r start", nonce)
+			child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			input, err := child.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer input.Close()
+			if err = child.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				child.Process.Kill()
+				child.Wait()
+			}()
+
+			err = registerProcess(home, child.Process.Pid, nonce)
+			checkpoint := filepath.Join(home, "process.json")
+			if tc.alwaysMissing {
+				if err == nil {
+					t.Fatal("registered supervisor without its nonce")
+				}
+				if _, err = os.Stat(checkpoint); !os.IsNotExist(err) {
+					t.Fatalf("unexpected checkpoint from mismatched process: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := os.ReadFile(checkpoint)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var process nativeProcess
+			if err = json.Unmarshal(body, &process); err != nil {
+				t.Fatal(err)
+			}
+			actual, err := processIdentity(child.Process.Pid, nonce)
+			if err != nil || process.PID != child.Process.Pid || process.Nonce != nonce || process.Identity != actual {
+				t.Fatalf("registered process does not match the live supervisor: %v", err)
+			}
+		})
+	}
+}
+
 func TestCancelKillsTermIgnoringDescendants(t *testing.T) {
 	root := t.TempDir()
 	x := Codex{Root: root, Binary: filepath.Join(root, "executor")}
