@@ -85,6 +85,42 @@ class SharedIntakeTest(unittest.TestCase):
     def test_legacy_then_claude(self):
         self.check_transition(0)
 
+    def submit_with_retired_legacy(self, cutoff, workflow_state="disabled_manually"):
+        self.paths[0].write_text(
+            json.dumps({"repository": "owner/repo", "retired_through_issue": cutoff})
+        )
+
+        def read(path):
+            if path == "repos/owner/repo/issues/7":
+                return self.issue_for(1)
+            self.assertEqual(path, "repos/owner/repo/actions/workflows/agent-platform-entry.yml")
+            return {"state": workflow_state, "path": ".github/workflows/agent-platform-entry.yml"}
+
+        with patch("github_entry.github", side_effect=read):
+            return self.submit(1)
+
+    def test_retired_legacy_allows_new_issue_and_deduplicates_retry(self):
+        self.assertEqual(
+            self.submit_with_retired_legacy(6), self.submit_with_retired_legacy(6)
+        )
+        self.clients[1].start_workflow.assert_called_once()
+
+    def test_retired_legacy_protects_older_issue_without_an_accepted_run(self):
+        with self.assertRaisesRegex(ValueError, "before the legacy entry was retired"):
+            self.submit_with_retired_legacy(7)
+        self.clients[1].start_workflow.assert_not_called()
+
+    def test_retired_legacy_reuses_already_accepted_older_issue(self):
+        with patch("github_entry.github", return_value=self.issue_for(1)):
+            accepted = self.submit(1)
+        self.assertEqual(accepted, self.submit_with_retired_legacy(7))
+        self.clients[1].start_workflow.assert_called_once()
+
+    def test_retired_legacy_rejects_while_github_workflow_is_active(self):
+        with self.assertRaisesRegex(ValueError, "still active or could not be verified"):
+            self.submit_with_retired_legacy(6, workflow_state="active")
+        self.clients[1].start_workflow.assert_not_called()
+
     def test_existing_or_uncertain_private_receipts_prevent_cross_service_intake(self):
         for first in (0, 1):
             state = Path(self.configs[first]["state_root"])

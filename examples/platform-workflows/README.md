@@ -298,6 +298,8 @@ YAML 的标准升级使用原安装命令加 `--upgrade`；来源记录防止自
 
 当前信任边界与旧方案相同：只接受仓库 Owner 本人创建的 Issue 和评论，Actions 原触发者及重跑者都须为 Owner；不是面向匿名公共仓库的自动执行服务。普通 Issue 评论转发到当前 Agent。平台回写带受识别标记，不触发输入回环。GitHub API 再读取 Issue/评论校验归属，不把 PR 当 Issue，不执行事件文本里的命令。
 
+永久停用旧入口时，先在 GitHub Actions 手工禁用 `agent-platform-entry.yml`，确认旧入口的排队和执行作业均结束，再记录准备切换时已有的最高 Issue/PR 编号。保留已有旧回执和 Run。升级 Claude 入口后，可将原 `AGENT_PLATFORM_WORKFLOW_CONFIG` 指向 Runner checkout 外的私有 JSON，例如 `{"repository":"owner/repository","retired_through_issue":42}`。只有 GitHub 确认旧入口已手工停用时，Claude 入口才接受该配置。编号截至 42 的 Issue 只能接续本入口已接受的 Run，新 Issue 按原锁与稳定请求键接单。旧入口已经接单的 Issue 沿原 Run 继续。仍在使用旧入口的仓库继续沿用双配置和双回执校验。不要在删除旧回执后启动两个入口。
+
 平台通过网页运行创建的 Issue 也是既有 Run 的输出。正文中的 `<!-- agent-platform:` / `<!-- agent-platform-hook:` 是保留协议标记，opened 事件忽略此类 Issue；手动 dispatch 再读取真实 Issue 后同样拒绝创建第二条 Run。此类任务从原 Run 页面继续；新需求使用新 Issue，不复制这些标记。标记只用于识别平台输出，不能代替上述身份与仓库授权校验。
 
 本机 Issue 入口在私有 `state_root` 保留该配置的 Git 镜像。首次接单下载完整目标分支历史，后续任务先从 GitHub 更新目标分支，再从镜像复制独立检出。工作区保留 GitHub origin，使用自己的 Git 对象，后续清理镜像不会影响已有任务。刷新失败时保留原有任务，不按旧主干启动新任务，确认远端结果后可重试同一个 Issue。镜像由首次接单自动创建，不需要新增入口参数。Claude 入口采用 GitHub Actions 的默认作业时限。
