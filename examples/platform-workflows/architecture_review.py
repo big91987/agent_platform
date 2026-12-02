@@ -17,6 +17,7 @@ from collections import Counter
 from contextlib import chdir, contextmanager
 from pathlib import Path
 
+
 def decision(arch_code, model_status, unchanged):
     if (
         not unchanged
@@ -138,6 +139,8 @@ REVIEW_REPORT_FILES = {
 
 
 def verified_review_findings(summary):
+    from architecture_delta import valid_source_path
+
     try:
         if not isinstance(summary, dict):
             return False
@@ -150,12 +153,6 @@ def verified_review_findings(summary):
             or not isinstance(codes, dict)
             or set(codes) != {"archcheck"}
             or any(type(value) is not int for value in codes.values())
-            or decision(
-                codes["archcheck"],
-                summary.get("architecture_model_status"),
-                True,
-            )
-            != 10
             or any(
                 not isinstance(summary.get(field), str)
                 or not re.fullmatch("[0-9a-f]{" + str(length) + "}", summary[field])
@@ -170,7 +167,15 @@ def verified_review_findings(summary):
     except (KeyError, ValueError, TypeError):
         return False
 
-    return True
+    status = summary.get("architecture_model_status")
+    if codes["archcheck"] == 2 and status == "not_run":
+        return (
+            summary.get("review_mode") == "incremental"
+            and summary.get("model_called") is False
+            and summary["regressions"] == 1
+            and valid_source_path(summary.get("module_assignment_path"))
+        )
+    return decision(codes["archcheck"], status, True) == 10
 
 
 def prepared_head(context):
@@ -595,6 +600,11 @@ def incremental_review(arch, checkout, output, candidate_git, base, handoff=None
         report = inspect(arch, checkout, output, candidate_git.git, base, compare_findings, handoff=handoff)
     except (OSError, KeyError, ValueError, TypeError, subprocess.SubprocessError) as exc:
         return 20, 2, "incomplete", {"review_mode": "incremental"}, [str(exc)]
+    if path := report.get("module_assignment_path"):
+        return 10, 2, "not_run", {
+            "review_mode": "incremental", "model_called": False,
+            "regressions": 1, "module_assignment_path": path,
+        }, [report["findings"][0]["finding"]["message"]]
     counts = Counter(row["disposition"] for row in report["findings"])
     regressions = counts["new_or_extended"] + counts["worsened"]
     error = report.get("error")

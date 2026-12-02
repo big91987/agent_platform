@@ -3,13 +3,58 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import architecture_delta
-from architecture_review import compare_findings, incremental_review, rework_handoff
+from architecture_review import (
+    compare_findings,
+    incremental_review,
+    rework_handoff,
+    verified_review_findings,
+)
 
 
 class IncrementalReviewTest(unittest.TestCase):
+    def test_module_assignment_regression_returns_verified_candidate_feedback(self):
+        baseline = {"kind": "architecture-review", "snapshot": "base", "hashes": {},
+                    "rules": {"findings": []}}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            candidate = root / "candidate"
+            candidate.mkdir()
+            output = candidate / "harness-output"
+            output.mkdir()
+            (candidate / "new.js").write_text("void 0;")
+            (root / "archcheck.py").write_text(
+                "import json, pathlib, sys\n"
+                "if (pathlib.Path(sys.argv[-1]) / 'new.js').is_file():\n"
+                "    print(json.dumps({'status': 'incomplete', 'model_review': {'status': 'not_run'}, "
+                "'errors': ['source must belong to exactly one module: new.js ([])']}))\n"
+                "    sys.exit(2)\n"
+                f"print(json.dumps({baseline!r}))\n"
+            )
+            repo = SimpleNamespace(git=lambda *args: b"")
+            with patch.object(architecture_delta, "review_changes") as model:
+                code, exit_code, status, evidence, errors = incremental_review(
+                    root, candidate, output, repo, "base"
+                )
+                model.assert_not_called()
+            self.assertEqual((code, exit_code, status), (10, 2, "not_run"))
+            self.assertIn("new.js", " ".join(errors))
+            summary = dict(evidence, exit_code=code, tool_exit_codes={"archcheck": exit_code},
+                           architecture_model_status=status, source_unchanged=True,
+                           base="a" * 40, candidate="b" * 40, source_inventory_sha256="c" * 64)
+            self.assertTrue(verified_review_findings(summary))
+            self.assertFalse(verified_review_findings(dict(summary, module_assignment_path="../secret")))
+            report = json.loads((output / "architecture/latest-report.json").read_text())
+            self.assertEqual(report["findings"][0]["finding"]["source"], "new.js")
+            self.assertTrue((output / "architecture-disposition.json").is_file())
+
+            (root / "baseline").mkdir()
+            (root / "baseline/new.js").write_text("void 0;")
+            self.assertEqual(incremental_review(root, candidate, output, repo, "base")[0], 20)
+
     def test_retries_a_blocked_diff_with_matching_frozen_source_context(self):
         baseline = {"kind": "architecture-review", "snapshot": "base", "hashes": {},
                     "rules": {"findings": []}, "review_checks": []}

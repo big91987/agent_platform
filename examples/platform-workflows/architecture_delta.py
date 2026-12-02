@@ -42,11 +42,53 @@ def request_limit():
     return REQUEST_LIMIT
 
 
+class ModuleAssignmentError(ValueError):
+    def __init__(self, path):
+        self.path = path
+        super().__init__("Source must belong to exactly one architecture module: " + path)
+
+
+def valid_source_path(path):
+    return (
+        isinstance(path, str)
+        and len(path) <= 512
+        and re.fullmatch(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*", path) is not None
+        and all(part not in {".", ".."} for part in path.split("/"))
+    )
+
+
 def bundle(tool, checkout):
-    return json.loads(subprocess.check_output(
+    result = subprocess.run(
         [sys.executable, "-I", str(tool / "archcheck.py"), "bundle", "--root", str(checkout)],
-        stderr=subprocess.PIPE, timeout=120,
-    ))
+        capture_output=True, timeout=120,
+    )
+    if result.returncode == 2:
+        try:
+            failure = json.loads(result.stdout)
+        except ValueError:
+            failure = None
+        if (
+            isinstance(failure, dict)
+            and failure.get("status") == "incomplete"
+            and failure.get("model_review") == {"status": "not_run"}
+        ):
+            errors = failure.get("errors")
+            if isinstance(errors, list) and len(errors) == 1 and isinstance(errors[0], str):
+                pattern = r"source must belong to exactly one module: ([^ ]+) \(\[[^\r\n]*\]\)"
+                match = re.fullmatch(pattern, errors[0])
+                if match and valid_source_path(match[1]) and (checkout / match[1]).is_file():
+                    raise ModuleAssignmentError(match[1])
+    if result.returncode:
+        raise ValueError(f"Architecture static input generation failed (exit {result.returncode})")
+    return json.loads(result.stdout)
+
+
+def write_report(output, report):
+    architecture = output / "architecture"
+    architecture.mkdir()
+    text = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
+    (architecture / "latest-report.json").write_text(text)
+    (output / "architecture-disposition.json").write_text(text)
 
 
 def changed_sources(git, checkout, base, before, after):
@@ -85,9 +127,27 @@ def number_changes(changed):
 def inspect(tool, checkout, output, git, base, compare_findings, handoff=None):
     baseline = checkout.parent / "baseline"
     git(checkout, "worktree", "add", "--quiet", "--detach", str(baseline), base)
-    before, after = bundle(tool, baseline), bundle(tool, checkout)
-    if before.get("kind") != "architecture-review" or after.get("kind") != "architecture-review":
-        raise ValueError("Architecture tool did not return complete static inputs")
+    try:
+        before = bundle(tool, baseline)
+    except ModuleAssignmentError as error:
+        raise ValueError("Baseline: " + str(error)) from error
+    if before.get("kind") != "architecture-review":
+        raise ValueError("Architecture tool did not return complete baseline inputs")
+    try:
+        after = bundle(tool, checkout)
+    except ModuleAssignmentError as error:
+        report = {
+            "mode": "incremental", "base_snapshot": before["snapshot"],
+            "module_assignment_path": error.path, "model_called": False,
+            "findings": [dict(
+                kind="rule", disposition="new_or_extended",
+                finding=dict(rule="module-assignment", source=error.path, target="", message=str(error)),
+            )],
+        }
+        write_report(output, report)
+        return report
+    if after.get("kind") != "architecture-review":
+        raise ValueError("Architecture tool did not return complete candidate inputs")
     changed = changed_sources(git, checkout, base, before, after)
     if not changed and before != after:
         raise ValueError("Architecture policy or source coverage changed without a source diff")
@@ -153,10 +213,7 @@ def inspect(tool, checkout, output, git, base, compare_findings, handoff=None):
     except (OSError, KeyError, ValueError, TypeError, subprocess.SubprocessError) as exc:
         report["error"] = str(exc)
     finally:
-        architecture = output / "architecture"
-        architecture.mkdir()
-        (architecture / "latest-report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
-        (output / "architecture-disposition.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+        write_report(output, report)
     return report
 
 
