@@ -165,6 +165,49 @@ class IncrementalReviewTest(unittest.TestCase):
                 self.assertEqual(summary["regressions"], int(corrected == valid))
                 self.assertEqual(summary["unresolved"], int(corrected == invalid))
 
+    def test_contradictory_verdict_rechecks_same_diff_and_preserves_real_finding(self):
+        baseline = {"kind": "architecture-review", "snapshot": "base", "hashes": {},
+                    "rules": {"findings": []}, "review_checks": [{"name": "boundary"}]}
+        candidate = {**baseline, "snapshot": "candidate", "hashes": {"src.go": "changed"}}
+        actual = {"check": "boundary", "change_ids": ["C1"], "disposition": "new_or_extended",
+                  "reason": "The new call crosses the storage boundary."}
+        contradictory = {
+            "check": "boundary", "change_ids": ["C2"], "disposition": "new_or_extended",
+            "reason": "The transport constraint is not violated. Not raising as a finding: "
+                      "the contract permits feature-local state.",
+        }
+        response = {"reviewed_paths": ["src.go"], "blockers": [], "findings": [actual, contradictory]}
+        corrected = {**response, "findings": [actual]}
+
+        def git(*args):
+            return b"@@ -0,0 +1,2 @@\n+crossBoundary()\n+showLocalLabel()" if "diff" in args else b""
+
+        for second, unresolved in ((corrected, False), (response, True)):
+            with self.subTest(unresolved=unresolved):
+                requests = []
+
+                def review(tool, source, batch):
+                    requests.append(architecture_delta.review_request(source, batch))
+                    return response if len(requests) == 1 else second
+
+                with tempfile.TemporaryDirectory() as temporary, \
+                        patch.object(architecture_delta, "bundle", side_effect=[baseline, candidate]), \
+                        patch.object(architecture_delta, "review_changes", side_effect=review):
+                    root = Path(temporary)
+                    report = architecture_delta.inspect(root, root, root, git, "base", compare_findings)
+
+                self.assertEqual(len(requests), 2)
+                self.assertEqual(requests[0]["diffs"], requests[1]["diffs"])
+                self.assertEqual(report["model_batches"][0]["response"], response)
+                self.assertEqual(report["model_batches"][0]["corrected_response"], second)
+                if unresolved:
+                    self.assertEqual(report["model_batches"][0]["status"], "incomplete")
+                    self.assertIn("error", report)
+                else:
+                    self.assertEqual(report["model_batches"][0]["status"], "complete")
+                    self.assertNotIn("error", report)
+                    self.assertEqual([row["finding"]["reason"] for row in report["findings"]], [actual["reason"]])
+
     def test_known_large_context_keeps_related_changes_in_one_request(self):
         candidate = {"snapshot": "candidate", "review_checks": []}
         changes = {"app.ts": "@@ -0,0 +1 @@\n+" + "x" * 100_000,

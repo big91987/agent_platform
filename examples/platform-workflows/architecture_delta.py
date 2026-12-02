@@ -22,7 +22,7 @@ class MissingContextError(ValueError):
 
 
 class CausalEvidenceError(ValueError):
-    """A blocking finding did not identify valid causal evidence in this batch."""
+    """A blocking finding lacks valid evidence or explicitly disclaims its verdict."""
 
 
 def encoded_size(value):
@@ -201,6 +201,7 @@ def inspect(tool, checkout, output, git, base, compare_findings, handoff=None):
                         "Review this identical diff and return the complete response. Keep every supported finding. "
                         "For each finding, use a supplied check name and disposition, explain the material change, "
                         "and cite only distinct bracketed change IDs copied verbatim from this batch's diffs. "
+                        "Omit rows whose reason explicitly says the change is not a finding. "
                         "Put genuinely missing context in blockers."
                     )}
                     result = review_changes(tool, correction, batch)
@@ -310,6 +311,7 @@ def review_request(candidate, changed):
             "Missing surrounding context belongs in blockers only when it prevents evaluation of a material changed boundary. "
             "For local UI, copy, test, and wiring changes with no new boundary problem, return empty findings. "
             "Only report conclusions supported by the diff in findings. Put genuine missing required context in blockers. "
+            "Omit changes permitted by the supplied checks. Never label a row as a finding if its reason disclaims it. "
             "Cite the existing bracketed change IDs verbatim, without repeating the code or inventing line numbers. "
             "A patch can be a contiguous excerpt for the named path. Use only the changes shown in this request. "
             "Use candidate_context when supplied to understand replacements and post-change dependencies across batches. "
@@ -433,6 +435,12 @@ def validate(result, candidate, changed, changes):
             or len(ids) != len(set(ids)) or not finding["reason"].strip()
         ):
             raise CausalEvidenceError("Incremental architecture finding has no causal changed line")
+        if re.search(
+            r"(?:^|[.!?]\s+)\s*not\s+raising\s+(?:(?:this|it)\s+)?as\s+a\s+finding\b",
+            finding["reason"],
+            re.IGNORECASE,
+        ):
+            raise CausalEvidenceError("Blocking architecture finding explicitly disclaims its verdict")
         findings.append({
             "kind": "model", "disposition": finding["disposition"],
             "finding": {**finding, "evidence": [changes[identifier] for identifier in ids]},
