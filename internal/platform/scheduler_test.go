@@ -74,6 +74,40 @@ func TestSchedulerTurnTimeoutStopsOnlyItsConversationAndPreservesQueuedInput(t *
 	waitStatus(t, s, other.ConversationID, "idle")
 }
 
+func TestInstancePolicyPreservesFrozenDeadlineButAllowsManualStop(t *testing.T) {
+	s := testStore(t)
+	s.DisableAgentTimeouts()
+	a := testAgent(t, s)
+	a.TurnTimeoutSeconds = 1
+	a, err := s.SaveAgent(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := &controlledExecutor{started: make(chan string, 1), release: make(chan struct{}, 1)}
+	sched := NewScheduler(s, x, 1)
+	sched.Start()
+	defer sched.Close()
+	caller := Caller{Source: "console", Admin: true}
+	input, err := s.Submit(caller, Input{AgentID: a.ID, UserID: "operator", Message: "keep running"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-x.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("executor not started")
+	}
+	time.Sleep(1100 * time.Millisecond)
+	c, err := s.Conversation(input.ConversationID)
+	if err != nil || c.Status != "running" || c.Snapshot.TurnTimeoutSeconds != 1 {
+		t.Fatalf("saved deadline or running state changed: %s, %d, %v", c.Status, c.Snapshot.TurnTimeoutSeconds, err)
+	}
+	if err = sched.Stop(input.ConversationID, false); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(t, s, input.ConversationID, "stopped")
+}
+
 func TestAgentTurnTimeoutRejectsInvalidLimitsInStandaloneAndWorkflow(t *testing.T) {
 	s := testStore(t)
 	base := testAgent(t, s)

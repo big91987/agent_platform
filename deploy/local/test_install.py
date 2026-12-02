@@ -45,6 +45,35 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(a[a.index("-data") + 1], "/private/instance/data")
         self.assertEqual(a[a.index("-claude-config-home") + 1], "/private/claude")
 
+    def test_same_binary_upgrade_can_toggle_agent_timeouts(self):
+        m = load("install")
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            binary = root / "agent-platform"
+            m.write(binary, b"test", 0o700)
+            config = m.specification(root, binary, 8797, Path("/bin/claude"), root / "cc", 5)
+            version = {"revision": "current"}
+            config["build"] = version | {"sha256": m.digest(b"test")}
+            config_path = root / "instance.json"
+            m.write(config_path, json.dumps(config).encode())
+            plist = root / "job.plist"
+            m.write(plist, plistlib.dumps({
+                "Label": "com.agent-platform.local.8797",
+                "WorkingDirectory": str(root),
+                "ProgramArguments": ["/bin/python3", str(root / "service.py"), str(root)],
+            }))
+            with patch.object(m.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as control:
+                self.assertTrue(m.upgrade(root, binary, version, 8797, True, True, plist,
+                                          agent_timeouts="disabled"))
+                configured = json.loads(config_path.read_bytes())
+                self.assertEqual(configured["argv"], config["argv"] + ["-disable-agent-timeouts"])
+                call_count = len(control.call_args_list)
+                self.assertFalse(m.upgrade(root, binary, version, 8797, True, True, plist))
+                self.assertEqual(len(control.call_args_list), call_count)
+                self.assertTrue(m.upgrade(root, binary, version, 8797, True, True, plist,
+                                          agent_timeouts="enabled"))
+                self.assertEqual(json.loads(config_path.read_bytes()), config)
+
     def test_upgrade_preserves_instance_and_refuses_binary_drift(self):
         m = load("install")
         with tempfile.TemporaryDirectory() as d:

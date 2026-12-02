@@ -31,6 +31,7 @@ func main() {
 	sandboxTTL := flag.Int("sandbox-ttl", 3600, "OpenSandbox environment lifetime in seconds")
 	sandboxMemory := flag.Int("sandbox-memory-mib", 2048, "memory limit for new OpenSandbox environments in MiB")
 	sandboxCPU := flag.Int("sandbox-cpu", 2, "CPU limit for new OpenSandbox environments; 0 omits the CPU limit")
+	disableAgentTimeouts := flag.Bool("disable-agent-timeouts", false, "disable automatic Agent turn and continuation timeouts for this instance")
 	flag.Parse()
 	if *showVersion {
 		json.NewEncoder(os.Stdout).Encode(map[string]string{"version": platform.Version, "revision": platform.BuildRevision})
@@ -44,6 +45,9 @@ func main() {
 		log.Fatal(e)
 	}
 	defer s.Close()
+	if *disableAgentTimeouts {
+		s.DisableAgentTimeouts()
+	}
 	if *sandboxConfig != "" {
 		if e = s.ConfigureSandbox(*sandboxConfig, *sandboxImage, *sandboxTTL, *sandboxMemory, *sandboxCPU); e != nil {
 			log.Fatal(e)

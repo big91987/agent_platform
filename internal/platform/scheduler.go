@@ -80,7 +80,7 @@ func (s *Scheduler) dispatch() {
 			return
 		}
 		ctx, cancel := context.WithCancel(s.ctx)
-		if c.Snapshot.TurnTimeoutSeconds > 0 {
+		if !s.store.agentTimeoutsDisabled && c.Snapshot.TurnTimeoutSeconds > 0 {
 			cancel()
 			ctx, cancel = context.WithTimeout(s.ctx, time.Duration(c.Snapshot.TurnTimeoutSeconds)*time.Second)
 		}

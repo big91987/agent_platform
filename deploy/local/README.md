@@ -16,9 +16,11 @@ python3 deploy/local/install.py --root /absolute/private/instance --binary /abso
 python3 deploy/local/install.py --upgrade --root /absolute/private/instance --binary /absolute/new/agent-platform --port 8797 --activate --confirm-idle
 ```
 
-升级保留启动参数、LaunchAgent、数据和凭据。对于已加载的服务，安装器替换文件后通过 `launchctl kickstart -k` 重启已注册的任务。若已安装二进制与实例记录的摘要不符，升级会停止。旧二进制和旧版本记录保存在实例的 `previous-builds/<sha256>/` 中。同一二进制重复升级不重启实例。安装或升级后核对 `/api/health` 与二进制版本、实际原生会话及角色交接后才恢复产品任务投递。
+升级保留启动参数、LaunchAgent、数据和凭据。对于已加载的服务，安装器替换文件后通过 `launchctl kickstart -k` 重启已注册的任务。若已安装二进制与实例记录的摘要不符，升级会停止。旧二进制和旧版本记录保存在实例的 `previous-builds/<sha256>/` 中。二进制和策略都相同时，重复升级不重启实例。安装或升级后核对 `/api/health` 与二进制版本、实际原生会话及角色交接后才恢复产品任务投递。
 
 若已有交付记录证实当前二进制属于该实例，而旧清单仍记载先前版本，核对当前源码版本及 SHA-256 后，显式传入 `--expect-installed-sha256 <已核验的 SHA-256>`。摘要不一致时停止。原二进制与清单仍走备份和回滚流程。
+
+如需关闭实例上的 Agent 回合和节点持续推进时间限制，在新装或空闲升级时指定 `--agent-timeouts disabled`。服务按此策略执行新旧 Run，原节点配置与历史回执仍可查看。人工停止仍有效。省略参数时保持实例当前策略，`--agent-timeouts enabled` 恢复使用节点已配置的时间限制。策略变更的备份目录同时包含原配置摘要。
 
 服务标识 `com.agent-platform.local.<port>`。停止使用 `launchctl bootout gui/<uid>/com.agent-platform.local.<port>`；保留实例目录即可保留历史。启动用 `launchctl bootstrap gui/<uid> ~/Library/LaunchAgents/com.agent-platform.local.<port>.plist`。不要把服务目录或凭据提交到 Git。
 

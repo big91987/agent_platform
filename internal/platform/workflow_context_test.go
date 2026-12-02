@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -342,34 +343,48 @@ func TestWorkflowMarkdownRealReturnCarriesCancelledFeedback(t *testing.T) {
 }
 
 func TestWorkflowMarkdownContinuationTimeLimit(t *testing.T) {
-	s := testStore(t)
-	c, r := markdownRun(t, s)
-	engine := NewWorkflowEngine(s, nil, "http://localhost")
-	if err := engine.Stop(c, r.ID, r.Seq); err != nil {
-		t.Fatal(err)
-	}
-	engine.Tick(context.Background())
-	w := r.Definition
-	w.Nodes[0].ExecutionTimeoutSeconds = 1
-	w, err := s.SaveWorkflow(c, w)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err = s.StartWorkflow(c, WorkflowStart{WorkflowID: w.ID, Input: "deadline proof", WorkspacePath: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	engine.Tick(context.Background())
-	conv, msg, err := s.Claim()
-	if err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(1100 * time.Millisecond)
-	s.Complete(conv.ID, msg.ID, "completed", "")
-	engine.Tick(context.Background())
-	r, _ = s.WorkflowRun(c, r.ID)
-	if r.Status != "waiting" || r.Steps[0].WaitKind != "limit" || r.Steps[0].Continuations != 0 || !strings.Contains(r.Steps[0].WaitReason, "时间") {
-		t.Fatal("elapsed continuation deadline did not retain unfinished waiting state")
+	for _, disabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("timeouts_disabled_%t", disabled), func(t *testing.T) {
+			s := testStore(t)
+			if disabled {
+				s.DisableAgentTimeouts()
+			}
+			c, r := markdownRun(t, s)
+			engine := NewWorkflowEngine(s, nil, "http://localhost")
+			if err := engine.Stop(c, r.ID, r.Seq); err != nil {
+				t.Fatal(err)
+			}
+			engine.Tick(context.Background())
+			w := r.Definition
+			w.Nodes[0].ExecutionTimeoutSeconds = 1
+			w, err := s.SaveWorkflow(c, w)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err = s.StartWorkflow(c, WorkflowStart{WorkflowID: w.ID, Input: "deadline proof", WorkspacePath: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine.Tick(context.Background())
+			conv, msg, err := s.Claim()
+			if err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(1100 * time.Millisecond)
+			s.Complete(conv.ID, msg.ID, "completed", "")
+			engine.Tick(context.Background())
+			r, _ = s.WorkflowRun(c, r.ID)
+
+			if disabled {
+				if r.Status != "running" || r.Steps[0].Continuations != 1 || r.Definition.Nodes[0].ExecutionTimeoutSeconds != 1 {
+					t.Fatal("instance policy did not continue without changing the frozen node deadline")
+				}
+				return
+			}
+			if r.Status != "waiting" || r.Steps[0].WaitKind != "limit" || r.Steps[0].Continuations != 0 || !strings.Contains(r.Steps[0].WaitReason, "时间") {
+				t.Fatal("elapsed continuation deadline did not retain unfinished waiting state")
+			}
+		})
 	}
 }
 

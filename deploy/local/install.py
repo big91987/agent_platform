@@ -27,12 +27,24 @@ def write(path, data, mode=0o600):
         temp.unlink(missing_ok=True)
 
 
-def specification(root, binary, port, claude, claude_home, concurrency):
+AGENT_TIMEOUT_FLAG = "-disable-agent-timeouts"
+
+
+def with_agent_timeout_policy(argv, policy):
+    if policy is None:
+        return argv
+    updated = [arg for arg in argv if arg != AGENT_TIMEOUT_FLAG]
+    if policy == "disabled":
+        updated.append(AGENT_TIMEOUT_FLAG)
+    return updated
+
+
+def specification(root, binary, port, claude, claude_home, concurrency, agent_timeouts=None):
     return {
         "root": str(root),
         "port": port,
         "path": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-        "argv": [
+        "argv": with_agent_timeout_policy([
             str(binary),
             "-listen",
             f"127.0.0.1:{port}",
@@ -46,7 +58,7 @@ def specification(root, binary, port, claude, claude_home, concurrency):
             str(claude),
             "-claude-config-home",
             str(claude_home),
-        ],
+        ], agent_timeouts),
     }
 
 
@@ -66,7 +78,7 @@ def restart(target):
     subprocess.run(["launchctl", "kickstart", "-k", target], check=True, timeout=30)
 
 
-def upgrade(root, source, version, port, activate, confirm_idle, plist, expected_installed_digest=None):
+def upgrade(root, source, version, port, activate, confirm_idle, plist, expected_installed_digest=None, agent_timeouts=None):
     config_path = root / "instance.json"
     config = read_private(config_path)
     binary = root / "agent-platform"
@@ -90,7 +102,9 @@ def upgrade(root, source, version, port, activate, confirm_idle, plist, expected
         )
     new_binary = source.read_bytes()
     new_digest = digest(new_binary)
-    if new_digest == old_digest:
+    argv = with_agent_timeout_policy(config["argv"], agent_timeouts)
+    policy_changed = argv != config["argv"]
+    if new_digest == old_digest and not policy_changed:
         return False
     launch = plistlib.loads(plist.read_bytes())
     label = f"com.agent-platform.local.{port}"
@@ -112,7 +126,8 @@ def upgrade(root, source, version, port, activate, confirm_idle, plist, expected
         raise ValueError(
             "Confirm that the instance has no active work, then use --activate --confirm-idle"
         )
-    backup = root / "previous-builds" / old_digest
+    backup_key = f"{old_digest}-{digest(old_config)}" if policy_changed else old_digest
+    backup = root / "previous-builds" / backup_key
     if backup.is_symlink() or backup.parent.is_symlink():
         raise ValueError("Previous build storage must be inside the private instance")
     backup.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -124,6 +139,7 @@ def upgrade(root, source, version, port, activate, confirm_idle, plist, expected
             raise ValueError("Previous build storage has drifted")
         if not path.exists():
             write(path, data, mode)
+    config["argv"] = argv
     config["build"] = {**version, "sha256": new_digest}
     try:
         write(binary, new_binary, 0o700)
@@ -153,6 +169,8 @@ def main():
     p.add_argument("--activate", action="store_true")
     p.add_argument("--upgrade", action="store_true")
     p.add_argument("--confirm-idle", action="store_true")
+    p.add_argument("--agent-timeouts", choices=("enabled", "disabled"),
+                   help="Set the instance policy for Agent turns and continuation time limits")
     p.add_argument("--expect-installed-sha256",
                    help="Exact SHA-256 of an independently verified installed binary when the recorded digest is stale")
 
@@ -170,15 +188,17 @@ def main():
     if root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
         raise ValueError("instance root must be private and owned")
     source = args.binary.resolve(strict=True)
-    version = json.loads(
-        subprocess.check_output([str(source), "--version"], text=True, timeout=10)
-    )
+    version_args = [str(source), "--version"]
+    prior_argv = read_private(root / "instance.json")["argv"] if args.upgrade else []
+    if AGENT_TIMEOUT_FLAG in with_agent_timeout_policy(prior_argv, args.agent_timeouts):
+        version_args.append(AGENT_TIMEOUT_FLAG)
+    version = json.loads(subprocess.check_output(version_args, text=True, timeout=10))
     label = f"com.agent-platform.local.{args.port}"
     plist = Path.home() / "Library/LaunchAgents" / (label + ".plist")
     if args.upgrade:
         changed = upgrade(
             root, source, version, args.port, args.activate, args.confirm_idle, plist,
-            args.expect_installed_sha256,
+            args.expect_installed_sha256, args.agent_timeouts,
         )
         print(
             json.dumps(
@@ -210,6 +230,7 @@ def main():
         args.claude.resolve(strict=True),
         args.claude_config_home.resolve(strict=True),
         args.concurrency,
+        args.agent_timeouts,
     )
     config["build"] = {
         **version,

@@ -15,10 +15,17 @@ import (
 )
 
 type Store struct {
-	sandbox *OpenSandbox
-	DB      *sql.DB
-	Dir     string
-	lock    *os.File
+	agentTimeoutsDisabled bool
+	sandbox               *OpenSandbox
+	DB                    *sql.DB
+	Dir                   string
+	lock                  *os.File
+}
+
+// DisableAgentTimeouts is an instance startup policy for Agent turns and
+// continuation time limits. Enable it before starting any scheduler or workflow.
+func (s *Store) DisableAgentTimeouts() {
+	s.agentTimeoutsDisabled = true
 }
 
 func OpenStore(dir string) (*Store, error) {

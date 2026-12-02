@@ -135,7 +135,7 @@ func (s *Store) continueWorkflowNode(id string, seq int) error {
 		case count >= n.ContinuationLimit:
 			kind = "limit"
 			reason = fmt.Sprintf("达到本节点 %d 次持续推进上限；保留现场，节点未完成。", n.ContinuationLimit)
-		case n.ExecutionTimeoutSeconds > 0:
+		case !s.agentTimeoutsDisabled && n.ExecutionTimeoutSeconds > 0:
 			started, parseErr := time.Parse(time.RFC3339Nano, step.Created)
 			if parseErr != nil {
 				return parseErr
