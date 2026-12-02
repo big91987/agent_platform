@@ -735,7 +735,10 @@ def main():
         destination = args.manifest.resolve().parent / "project-browser"
         if destination.is_relative_to(root):
             parser.error("The prebuilt browser environment must be outside task workspaces")
-        browser_runtime = str(provision_runtime(args.project_browser_source.resolve(strict=True), destination))
+        provisioned = provision_runtime(args.project_browser_source.resolve(strict=True), destination)
+        # Keep frozen commands compatible with upgrades while registering the
+        # new package lock in the same administrator-owned runtime directory.
+        browser_runtime = browser_runtime or str(provisioned)
     elif browser_runtime:
         from browser_runtime import check_runtime
         check_runtime(Path(browser_runtime))

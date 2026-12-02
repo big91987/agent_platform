@@ -1,10 +1,11 @@
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import chdir
+from pathlib import Path
 from unittest.mock import patch
 
 
@@ -36,6 +37,43 @@ class DevelopmentBrowserTest(unittest.TestCase):
 
 
 class BrowserRuntimeTest(unittest.TestCase):
+    def test_frozen_runtime_anchor_selects_and_prepares_the_updated_project_lock(self):
+        from browser_runtime import prepare_workspace, provision_runtime
+        from development_browser import run_browser
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            workspace, runtimes = root / "task", root / "installed"
+            workspace.mkdir()
+            (workspace / "package.json").write_text("{}")
+
+            def install(lock):
+                (workspace / "package-lock.json").write_text(lock)
+                browser_cache = root / ("browser-" + lock)
+                (browser_cache / "chromium_headless_shell-test").mkdir(parents=True)
+                with patch.dict(os.environ, {"PLAYWRIGHT_BROWSERS_PATH": str(browser_cache)}):
+                    with patch("browser_runtime.subprocess.run"):
+                        version = provision_runtime(workspace, runtimes)
+                cli = version / "node_modules/playwright/cli.js"
+                cli.parent.mkdir(parents=True)
+                cli.write_text(lock)
+                return version
+
+            anchor = install("first")
+            prepare_workspace(workspace, anchor)
+            upgraded = install("next")
+            prepare_workspace(workspace, anchor)
+
+            package = workspace / "node_modules/playwright/cli.js"
+            self.assertEqual(package.read_text(), "next")
+            self.assertEqual((anchor / "node_modules/playwright/cli.js").read_text(), "first")
+            self.assertNotEqual(anchor, upgraded)
+            with chdir(workspace):
+                result = run_browser(root, [sys.executable, "-c",
+                    "import os; print(os.environ['PLAYWRIGHT_BROWSERS_PATH'])"], 2, anchor)
+            self.assertEqual(result["exit_code"], 0)
+            self.assertEqual(result["output_tail"].strip(), str(root / "browser-next"))
+
     def test_upgrade_repairs_evicted_browser_using_recorded_cache(self):
         from browser_runtime import provision_runtime
 
@@ -49,6 +87,9 @@ class BrowserRuntimeTest(unittest.TestCase):
                 with patch("browser_runtime.subprocess.run") as process:
                     runtime = provision_runtime(project, destination)
                     self.assertEqual(len(process.call_args_list), 3)
+                    npm = process.call_args_list[0].args[0]
+                    self.assertIn("--ignore-scripts", npm)
+                    self.assertIn("--include=optional", npm)
             cli = runtime / "node_modules/playwright/cli.js"
             cli.parent.mkdir(parents=True)
             cli.write_text("installed")

@@ -2,13 +2,13 @@
 
 import hashlib
 import os
-from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
 
 from development_browser import project_environment
-
 
 PACKAGE_FILES = ("package.json", "package-lock.json")
 SMOKE = """
@@ -50,12 +50,20 @@ def install_and_check_chromium(runtime, env):
     subprocess.run(["node", "-e", SMOKE], cwd=runtime, env=env, check=True, timeout=60)
 
 
-def provision_runtime(project, destination):
-    packages = {name: (project / name).read_bytes() for name in PACKAGE_FILES}
-    version = hashlib.sha256(b"".join(
-        hashlib.sha256(contents).digest() for contents in packages.values()
+def project_packages(directory):
+    return {name: (directory / name).read_bytes() for name in PACKAGE_FILES}
+
+
+def runtime_version(packages):
+    return hashlib.sha256(b"".join(
+        hashlib.sha256(packages[name]).digest() for name in PACKAGE_FILES
     )).hexdigest()
-    runtime = destination / version
+
+
+def provision_runtime(project, destination):
+    packages = project_packages(project)
+    runtime = destination / runtime_version(packages)
+    version = runtime.name
     destination.mkdir(mode=0o700, parents=True, exist_ok=True)
     if runtime.exists():
         if not (runtime / "node_modules/playwright/cli.js").is_file():
@@ -73,7 +81,7 @@ def provision_runtime(project, destination):
             (staging / name).write_bytes(contents)
         (staging / "browsers-path").write_text(browser_path)
         env = runtime_environment(staging)
-        subprocess.run(["npm", "ci", "--ignore-scripts", "--omit=optional", "--no-audit", "--no-fund"],
+        subprocess.run(["npm", "ci", "--ignore-scripts", "--include=optional", "--no-audit", "--no-fund"],
                        cwd=staging, env=env, check=True, timeout=300)
         install_and_check_chromium(staging, env)
         staging.rename(runtime)
@@ -87,20 +95,58 @@ def check_runtime(runtime):
         raise ValueError("Project browser environment is unavailable. Provision it through the Harness installer.")
 
 
-def prepare_workspace(workspace, runtime):
-    check_runtime(runtime)
-    for name in PACKAGE_FILES:
-        if (workspace / name).read_bytes() != (runtime / name).read_bytes():
-            raise ValueError("Project browser dependencies changed. Provision the environment for the new package lock.")
+def runtime_by_version(anchor, version):
+    if version == anchor.name:
+        return anchor
+    candidate = anchor.parent / version
+    if re.fullmatch(r"[0-9a-f]{64}", version) and not candidate.is_symlink():
+        return candidate
+    raise ValueError("Workspace has an unknown project browser runtime.")
+
+
+def workspace_runtime(workspace, anchor):
     target = workspace / "node_modules"
-    if os.path.lexists(target):
+    marker = target / ".agent-platform-browser-runtime"
+    if not target.is_symlink() and not marker.is_symlink() and marker.is_file():
+        runtime = runtime_by_version(anchor, marker.read_text())
+    else:
+        runtime = anchor
+    check_runtime(runtime)
+    return runtime
+
+
+def prepare_workspace(workspace, anchor):
+    packages = project_packages(workspace)
+    runtime = anchor
+    if project_packages(anchor) != packages:
+        runtime = runtime_by_version(anchor, runtime_version(packages))
+        if not runtime.is_dir() or runtime.is_symlink() or project_packages(runtime) != packages:
+            raise ValueError("Project browser dependencies changed. Provision the environment for the new package lock.")
+    check_runtime(runtime)
+    target = workspace / "node_modules"
+    exists = os.path.lexists(target)
+    if exists:
         marker = target / ".agent-platform-browser-runtime"
-        if (target.is_symlink() or not target.is_dir() or not marker.is_file()
-                or marker.read_text() != runtime.name):
+        if target.is_symlink() or not target.is_dir() or marker.is_symlink() or not marker.is_file():
             raise ValueError("Workspace already has a different browser dependency installation.")
-        return
+        installed = marker.read_text()
+        if installed == runtime.name:
+            return runtime
+        previous = runtime_by_version(anchor, installed)
+        if not previous.is_dir() or previous.is_symlink():
+            raise ValueError("Workspace already has a different browser dependency installation.")
+
     with tempfile.TemporaryDirectory(prefix=".browser-deps-", dir=workspace) as directory:
+        backup = Path(directory) / "previous"
         staging = Path(directory) / "node_modules"
         shutil.copytree(runtime / "node_modules", staging, symlinks=True)
         (staging / ".agent-platform-browser-runtime").write_text(runtime.name)
-        staging.rename(target)
+        if exists:
+            target.rename(backup)
+        try:
+            staging.rename(target)
+        except OSError:
+            if exists:
+                backup.rename(target)
+            raise
+    return runtime

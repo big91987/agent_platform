@@ -3,11 +3,11 @@
 import argparse
 import json
 import os
-from pathlib import Path
 import signal
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 
 def project_environment():
@@ -24,10 +24,9 @@ def run_browser(root, command, timeout, runtime=None):
         raise ValueError("The task workspace is outside the configured root")
     environment = project_environment()
     if runtime:
-        from browser_runtime import check_runtime, runtime_environment
+        from browser_runtime import runtime_environment, workspace_runtime
 
-        check_runtime(runtime)
-        environment = runtime_environment(runtime)
+        environment = runtime_environment(workspace_runtime(workspace, runtime))
     with tempfile.TemporaryFile() as output:
         process = subprocess.Popen(
             command, cwd=workspace, env=environment, stdin=subprocess.DEVNULL,

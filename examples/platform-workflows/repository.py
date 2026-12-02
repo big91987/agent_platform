@@ -872,8 +872,9 @@ def main():
     if args.operation == "prepare" and args.project_browser_runtime:
         from browser_runtime import prepare_workspace
 
-        prepare_workspace(workspace, args.project_browser_runtime)
+        runtime = prepare_workspace(workspace, args.project_browser_runtime)
         result["development_setup"] = "ready"
+        result["project_browser_runtime"] = runtime.name
     if args.operation == "prepare" and args.development_setup_json:
         from development_browser import project_environment
 
