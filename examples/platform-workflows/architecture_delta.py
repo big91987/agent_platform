@@ -221,10 +221,9 @@ def inspect(tool, checkout, output, git, base, compare_findings, handoff=None):
 def review_context(before, after, changed):
     context = {"changes": {}, "documents": {}, "internal_dependencies": []}
     sources = after.get("sources", {})
-    policy = after.get("config")
     documents = sorted(after.get("coverage", {}).get("context", []), key=lambda name: (name not in changed, name))
-    for path in [policy, *documents]:
-        if not path or (path != policy and (not path.endswith(".md") or Path(path).name == "AGENTS.md")):
+    for path in documents:
+        if not path.endswith(".md") or Path(path).name == "AGENTS.md":
             continue
         text = sources.get(path)
         if text and encoded_size(text) <= 6_000:
@@ -300,6 +299,8 @@ def with_source_context(candidate, batch, blockers):
 
 
 def review_request(candidate, changed):
+    policy_path = candidate.get("config")
+    policy = candidate.get("sources", {}).get(policy_path)
     return {
         "instructions": (
             "Review only this code change against the supplied architecture checks. "
@@ -308,6 +309,10 @@ def review_request(candidate, changed):
             "Existing coupling and extra citations of existing behavior are outside the findings. "
             "Following an existing transport or storage pattern is not by itself a finding. "
             "Explain the material change in ownership, dependency or boundary impact in the candidate, compared with main. "
+            "Use architecture_declaration to identify existing project modules. "
+            "A new file or helper inside a declared module does not create a new module boundary. "
+            "Block an intra-module change only when the cited diff demonstrates a materially new or worsened responsibility, "
+            "dependency or state-ownership problem. Explain its effect without requiring a new module merely to organize code. "
             "Missing surrounding context belongs in blockers only when it prevents evaluation of a material changed boundary. "
             "For local UI, copy, test, and wiring changes with no new boundary problem, return empty findings. "
             "Only report conclusions supported by the diff in findings. Put genuine missing required context in blockers. "
@@ -322,6 +327,7 @@ def review_request(candidate, changed):
         ),
         "snapshot": candidate["snapshot"],
         "review_checks": candidate["review_checks"],
+        **({"architecture_declaration": {policy_path: policy}} if policy and encoded_size(policy) <= 6_000 else {}),
         **({"candidate_context": candidate["incremental_context"]} if "incremental_context" in candidate else {}),
         **{key: candidate[key] for key in ("rework_evidence", "response_correction") if key in candidate},
         "diffs": changed,

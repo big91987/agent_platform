@@ -16,6 +16,15 @@ from architecture_review import (
 
 
 class IncrementalReviewTest(unittest.TestCase):
+    def test_single_batch_receives_project_module_declaration(self):
+        policy = '{"modules":[{"name":"reports","paths":["internal/reports/*.go"]}]}'
+        request = architecture_delta.review_request(
+            {"snapshot": "candidate", "review_checks": [], "config": "architecture.json",
+             "sources": {"architecture.json": policy}},
+            {"internal/reports/export.go": "[C1] +package reports"},
+        )
+        self.assertEqual(request["architecture_declaration"], {"architecture.json": policy})
+
     def test_module_assignment_regression_returns_verified_candidate_feedback(self):
         baseline = {"kind": "architecture-review", "snapshot": "base", "hashes": {},
                     "rules": {"findings": []}}
