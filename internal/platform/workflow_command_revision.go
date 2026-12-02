@@ -27,9 +27,9 @@ func effectiveRunCommand(q interface{ QueryRow(string, ...any) *sql.Row }, run s
 	return current, err
 }
 
-// Only a versioned script at the same entry point can replace the previous
-// implementation. The frozen arguments, workspace and grants stay in force.
-func pinCommandRevisions(tx *sql.Tx, run WorkflowRun, owner Caller, revisions map[string]int64) (string, error) {
+// Updates use the registered command at the same entry point. Adopting its
+// saved arguments requires an explicit choice during administrative return.
+func pinCommandRevisions(tx *sql.Tx, run WorkflowRun, owner Caller, revisions map[string]int64, useInstalledArgs bool) (string, error) {
 	var notes []string
 	for id, revision := range revisions {
 		frozen, ok := run.Connectors[id]
@@ -49,16 +49,23 @@ func pinCommandRevisions(tx *sql.Tx, run WorkflowRun, owner Caller, revisions ma
 		}
 		if current.Kind != "command" || current.Executable != frozen.Executable ||
 			current.WorkspaceRoot != frozen.WorkspaceRoot || len(current.Args) == 0 ||
-			!slices.Equal(current.Args[1:], frozen.Args[1:]) || !maps.Equal(current.EnvRefs, frozen.EnvRefs) ||
+			!maps.Equal(current.EnvRefs, frozen.EnvRefs) ||
 			!filepath.IsAbs(current.Args[0]) || !filepath.IsAbs(frozen.Args[0]) ||
-			filepath.Base(current.Args[0]) != filepath.Base(frozen.Args[0]) || current.Args[0] == prior.Args[0] {
+			filepath.Base(current.Args[0]) != filepath.Base(frozen.Args[0]) {
+			return "", errors.New("command revision must retain the executable, script name, workspace and environment references")
+		}
+		argsChanged := !slices.Equal(current.Args[1:], prior.Args[1:])
+		if !useInstalledArgs && (argsChanged || current.Args[0] == prior.Args[0]) {
 			return "", errors.New("command revision must change only the versioned script path")
+		}
+		if useInstalledArgs && slices.Equal(current.Args, prior.Args) {
+			return "", errors.New("command revision has no script or argument changes")
 		}
 		if err = connectorWorkspace(frozen, run.WorkspacePath); err != nil {
 			return "", err
 		}
-		next := frozen
-		next.Args = append([]string{current.Args[0]}, frozen.Args[1:]...)
+		next := prior
+		next.Args = slices.Clone(current.Args)
 		next.Revision = revision
 		raw, err := json.Marshal(next)
 		if err != nil {
@@ -68,7 +75,11 @@ func pinCommandRevisions(tx *sql.Tx, run WorkflowRun, owner Caller, revisions ma
 			run.ID, run.Seq+1, id, string(raw)); err != nil {
 			return "", err
 		}
-		notes = append(notes, fmt.Sprintf("%s %d→%d", id, prior.Revision, revision))
+		note := fmt.Sprintf("%s %d→%d", id, prior.Revision, revision)
+		if argsChanged {
+			note += "（采用已登记命令参数）"
+		}
+		notes = append(notes, note)
 	}
 	sort.Strings(notes)
 	return strings.Join(notes, ", "), nil

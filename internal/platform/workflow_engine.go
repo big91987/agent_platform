@@ -425,10 +425,10 @@ func (e *WorkflowEngine) Stop(c Caller, id string, seq int) error {
 // Return requires a stopped or completed run. Completed history is immutable;
 // explicit review feedback starts a new execution only after workspace reacquisition.
 func (e *WorkflowEngine) Return(c Caller, id string, seq int, target, reason string, limits ...int) error {
-	return e.returnRun(c, id, seq, target, reason, nil, limits...)
+	return e.returnRun(c, id, seq, target, reason, nil, false, limits...)
 }
 
-func (e *WorkflowEngine) returnRun(c Caller, id string, seq int, target, reason string, revisions map[string]int64, limits ...int) error {
+func (e *WorkflowEngine) returnRun(c Caller, id string, seq int, target, reason string, revisions map[string]int64, useInstalledArgs bool, limits ...int) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	r, err := e.store.WorkflowRun(c, id)
@@ -508,7 +508,7 @@ func (e *WorkflowEngine) returnRun(c Caller, id string, seq int, target, reason 
 		return ErrConflict
 	}
 	if len(revisions) > 0 {
-		note, err := pinCommandRevisions(tx, current, owner, revisions)
+		note, err := pinCommandRevisions(tx, current, owner, revisions, useInstalledArgs)
 		if err != nil {
 			return err
 		}

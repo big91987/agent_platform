@@ -717,7 +717,7 @@ func TestStoppedRunCanPinCompatibleCommandRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	revisions := map[string]int64{connector.ID: incompatible.Revision}
-	if err := engine.returnRun(owner, run.ID, stopped.Seq, "call", "upgrade", revisions); err == nil {
+	if err := engine.returnRun(owner, run.ID, stopped.Seq, "call", "upgrade", revisions, false); err == nil {
 		t.Fatal("accepted incompatible arguments")
 	}
 	incompatible.Args = []string{newScript}
@@ -726,7 +726,7 @@ func TestStoppedRunCanPinCompatibleCommandRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	revisions[connector.ID] = compatible.Revision
-	if err = engine.returnRun(owner, run.ID, stopped.Seq, "call", "upgrade", revisions); err != nil {
+	if err = engine.returnRun(owner, run.ID, stopped.Seq, "call", "upgrade", revisions, false); err != nil {
 		t.Fatal(err)
 	}
 	finished := waitConnectorRun(t, engine, run.ID, "completed")
@@ -741,5 +741,70 @@ func TestStoppedRunCanPinCompatibleCommandRevision(t *testing.T) {
 	}
 	if finished.Connectors[connector.ID].Args[0] != oldScript {
 		t.Fatal("original command snapshot changed")
+	}
+}
+
+func TestStoppedRunCanAdoptInstalledCommandArguments(t *testing.T) {
+	s := testStore(t)
+	script := filepath.Join(t.TempDir(), "check.sh")
+	if err := os.WriteFile(script, []byte(`printf '%s' "$1"; [ "$1" != old ]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	owner, connector, workflow, workspace := connectorFixture(t, s, Connector{
+		Name: "verify", Kind: "command", Enabled: true, Executable: "/bin/sh", Args: []string{script, "old"}, TimeoutSeconds: 5,
+	})
+	run, err := s.StartWorkflow(owner, WorkflowStart{WorkflowID: workflow.ID, Input: "verify", WorkspacePath: workspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewServer(s, nil, nil, "password", "http://localhost")
+	cookie := workflowAdmin(t, h)
+	failed := waitConnectorRun(t, h.workflows, run.ID, "failed")
+	if err := h.workflows.Stop(owner, run.ID, failed.Seq); err != nil {
+		t.Fatal(err)
+	}
+	stopped := waitConnectorRun(t, h.workflows, run.ID, "stopped")
+	connector.Args = []string{script, "new"}
+	connector.EnvRefs = map[string]string{"OPTION": "UNUSED_TEST_OPTION"}
+	changedBoundary, err := s.SaveConnector(owner, connector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/workflow-runs/" + run.ID + "/return"
+	body := map[string]any{
+		"seq": stopped.Seq, "target": "call", "summary": "use the installed verification arguments",
+		"command_revisions":               map[string]int64{connector.ID: changedBoundary.Revision},
+		"use_installed_command_arguments": true,
+	}
+	if response := workflowRequest(t, h, cookie, "POST", path, body); response.Code != http.StatusBadRequest {
+		t.Fatalf("changed environment references: HTTP %d: %s", response.Code, response.Body)
+	}
+	changedBoundary.EnvRefs = nil
+	installed, err := s.SaveConnector(owner, changedBoundary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body["command_revisions"] = map[string]int64{connector.ID: installed.Revision}
+	delete(body, "use_installed_command_arguments")
+	if response := workflowRequest(t, h, cookie, "POST", path, body); response.Code != http.StatusBadRequest {
+		t.Fatalf("changed arguments without opt-in: HTTP %d: %s", response.Code, response.Body)
+	}
+	body["use_installed_command_arguments"] = true
+	if response := workflowRequest(t, h, cookie, "POST", path, body); response.Code != http.StatusAccepted {
+		t.Fatalf("adopt saved arguments: HTTP %d: %s", response.Code, response.Body)
+	}
+	finished := waitConnectorRun(t, h.workflows, run.ID, "completed")
+	previous, current := finished.Steps[0].Receipt, finished.Steps[1].Receipt
+	if previous == nil || previous.Output != "old" || previous.CommandRevision != connector.Revision {
+		t.Fatalf("previous command receipt changed: %+v", previous)
+	}
+	if current == nil || current.Output != "new" || current.CommandRevision != installed.Revision {
+		t.Fatalf("new command receipt: %+v", current)
+	}
+	if finished.Connectors[connector.ID].Args[1] != "old" || finished.WorkspacePath != run.WorkspacePath {
+		t.Fatal("frozen configuration or workspace changed")
+	}
+	if !strings.Contains(finished.Steps[0].Error, "采用已登记命令参数") {
+		t.Fatal("administrative argument change is missing from the return record")
 	}
 }
