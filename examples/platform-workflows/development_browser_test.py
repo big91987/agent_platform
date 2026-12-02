@@ -62,7 +62,8 @@ class BrowserRuntimeTest(unittest.TestCase):
             anchor = install("first")
             prepare_workspace(workspace, anchor)
             upgraded = install("next")
-            prepare_workspace(workspace, anchor)
+            (workspace / "package.json").write_text(json.dumps({"scripts": {"test": "make verify"}}))
+            self.assertEqual(prepare_workspace(workspace, anchor), upgraded)
 
             package = workspace / "node_modules/playwright/cli.js"
             self.assertEqual(package.read_text(), "next")
@@ -73,6 +74,11 @@ class BrowserRuntimeTest(unittest.TestCase):
                     "import os; print(os.environ['PLAYWRIGHT_BROWSERS_PATH'])"], 2, anchor)
             self.assertEqual(result["exit_code"], 0)
             self.assertEqual(result["output_tail"].strip(), str(root / "browser-next"))
+
+            (workspace / "package.json").write_text(json.dumps({"devDependencies": {"playwright": "2.0"}}))
+            with self.assertRaisesRegex(ValueError, "dependencies changed"):
+                prepare_workspace(workspace, anchor)
+            self.assertEqual(package.read_text(), "next")
 
     def test_upgrade_repairs_evicted_browser_using_recorded_cache(self):
         from browser_runtime import provision_runtime

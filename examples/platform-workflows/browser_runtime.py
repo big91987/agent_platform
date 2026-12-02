@@ -1,6 +1,7 @@
 """Provision a project's locked browser environment during Harness installation."""
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -115,13 +116,36 @@ def workspace_runtime(workspace, anchor):
     return runtime
 
 
+def prepared_runtime(anchor, packages):
+    if project_packages(anchor) == packages:
+        return anchor
+    exact = runtime_by_version(anchor, runtime_version(packages))
+    if exact.is_dir() and not exact.is_symlink() and project_packages(exact) == packages:
+        return exact
+
+    # Provisioning disables npm lifecycle scripts. A scripts-only edit can use
+    # any previously prepared runtime with the same lock and other package inputs.
+    for runtime in sorted(anchor.parent.iterdir()):
+        if (runtime.is_symlink() or not runtime.is_dir()
+                or not re.fullmatch(r"[0-9a-f]{64}", runtime.name)
+                or not all((runtime / name).is_file() for name in PACKAGE_FILES)):
+            continue
+        installed = project_packages(runtime)
+        if installed["package-lock.json"] != packages["package-lock.json"]:
+            continue
+        if runtime_version(installed) != runtime.name:
+            continue
+        prior = json.loads(installed["package.json"])
+        current = json.loads(packages["package.json"])
+        prior.pop("scripts", None)
+        current.pop("scripts", None)
+        if prior == current:
+            return runtime
+    raise ValueError("Project browser dependencies changed. Provision the environment for the new package lock.")
+
+
 def prepare_workspace(workspace, anchor):
-    packages = project_packages(workspace)
-    runtime = anchor
-    if project_packages(anchor) != packages:
-        runtime = runtime_by_version(anchor, runtime_version(packages))
-        if not runtime.is_dir() or runtime.is_symlink() or project_packages(runtime) != packages:
-            raise ValueError("Project browser dependencies changed. Provision the environment for the new package lock.")
+    runtime = prepared_runtime(anchor, project_packages(workspace))
     check_runtime(runtime)
     target = workspace / "node_modules"
     exists = os.path.lexists(target)
