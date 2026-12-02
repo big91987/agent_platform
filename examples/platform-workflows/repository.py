@@ -167,8 +167,27 @@ def integrate_published_base(workspace, run, base, head):
     return {"integration_base": target, "integration_pending": pending.returncode == 0}
 
 
+def ignore_run_command_logs(workspace, run_id):
+    # The platform exports prior command output here for local inspection.
+    # Keep those exact Run-local logs out of Git-based candidate selection.
+    exclude = Path(
+        git(workspace, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude")
+    )
+    if exclude.is_symlink() or exclude.parent.is_symlink():
+        raise ValueError("Git local exclude path must not be a symlink")
+    entry = f"/workflow-output/{run_id}/command-*.log".encode()
+    original = exclude.read_bytes() if exclude.exists() else b""
+    if entry not in original.splitlines():
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        with exclude.open("ab") as entries:
+            if original and not original.endswith(b"\n"):
+                entries.write(b"\n")
+            entries.write(entry + b"\n")
+
+
 def prepare(workspace, run, base, scoped_docs=False):
     branch = branch_for(run)
+    ignore_run_command_logs(workspace, run["run_id"])
     current = git(workspace, "branch", "--show-current")
     if current == branch:
         head = published_head(run, branch)

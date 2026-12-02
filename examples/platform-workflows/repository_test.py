@@ -3,10 +3,10 @@
 import contextlib
 import importlib.util
 import io
-import sys
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -181,6 +181,33 @@ class RepositoryTest(unittest.TestCase):
         self.assertEqual(execute()["mode"], "executed")
         docs = repo.task_docs(self.run)
         self.assertEqual(marker.read_text().splitlines(), [f"{baseline} {docs}", f"{candidate} {docs}"])
+
+    def test_prepare_keeps_exported_command_logs_out_of_git_inventory(self):
+        exclude = self.workspace / ".git/info/exclude"
+        exclude.write_bytes(b"/existing-local-file")
+        repo.prepare(self.workspace, self.run, "main")
+        output = self.workspace / "workflow-output" / self.run["run_id"]
+        output.mkdir(parents=True)
+        exported = output / "command-12.log"
+        exported.write_text("redacted retained output\n")
+        note = output / "notes.md"
+        note.write_text("user-authored note\n")
+
+        # Resuming the same task must leave the export readable locally.
+        receipt = repo.prepare(self.workspace, self.run, "main")
+        self.assertTrue(receipt["continued"])
+        self.assertEqual(exported.read_text(), "redacted retained output\n")
+        self.assertEqual(exclude.read_text().splitlines(), [
+            "/existing-local-file",
+            f"/workflow-output/{self.run['run_id']}/command-*.log",
+        ])
+        self.assertEqual(
+            repo.git(self.workspace, "ls-files", "--others", "--exclude-standard"),
+            note.relative_to(self.workspace).as_posix(),
+        )
+        tracked = self.workspace / "README.md"
+        tracked.write_text("changed product source\n")
+        self.assertEqual(repo.git(self.workspace, "diff", "--name-only"), "README.md")
 
     def test_prepare_and_publish_preserve_main_and_reject_wrong_branch(self):
         repo.prepare(self.workspace, self.run, "main")
