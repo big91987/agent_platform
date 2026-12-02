@@ -717,7 +717,7 @@ func TestStoppedRunCanPinCompatibleCommandRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	revisions := map[string]int64{connector.ID: incompatible.Revision}
-	if err := engine.returnRun(owner, run.ID, stopped.Seq, "call", "upgrade", revisions, false); err == nil {
+	if err := engine.returnRun(owner, run.ID, stopped.Seq, "call", "upgrade", revisions, false, false); err == nil {
 		t.Fatal("accepted incompatible arguments")
 	}
 	incompatible.Args = []string{newScript}
@@ -726,7 +726,7 @@ func TestStoppedRunCanPinCompatibleCommandRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	revisions[connector.ID] = compatible.Revision
-	if err = engine.returnRun(owner, run.ID, stopped.Seq, "call", "upgrade", revisions, false); err != nil {
+	if err = engine.returnRun(owner, run.ID, stopped.Seq, "call", "upgrade", revisions, false, false); err != nil {
 		t.Fatal(err)
 	}
 	finished := waitConnectorRun(t, engine, run.ID, "completed")
@@ -806,5 +806,94 @@ func TestStoppedRunCanAdoptInstalledCommandArguments(t *testing.T) {
 	}
 	if !strings.Contains(finished.Steps[0].Error, "采用已登记命令参数") {
 		t.Fatal("administrative argument change is missing from the return record")
+	}
+}
+
+func TestStoppedRunCanAdoptInstalledCommandEntryWithFewerEnvironmentRefs(t *testing.T) {
+	s := testStore(t)
+	dir := t.TempDir()
+	oldScript := filepath.Join(dir, "legacy.sh")
+	newScript := filepath.Join(dir, "current.sh")
+	for path, body := range map[string]string{
+		oldScript: "printf old; exit 20\n",
+		newScript: `[ "$ACTIVE" = configured ] && [ -z "${LEGACY+x}" ] && printf scoped`,
+	} {
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("TEST_ACTIVE_REVIEW_REF", "configured")
+	t.Setenv("TEST_LEGACY_REVIEW_REF", "legacy")
+	owner, connector, workflow, workspace := connectorFixture(t, s, Connector{
+		Name: "review", Kind: "command", Enabled: true, Executable: "/bin/sh",
+		Args: []string{oldScript}, TimeoutSeconds: 5,
+		EnvRefs: map[string]string{"ACTIVE": "TEST_ACTIVE_REVIEW_REF", "LEGACY": "TEST_LEGACY_REVIEW_REF"},
+	})
+	run, err := s.StartWorkflow(owner, WorkflowStart{WorkflowID: workflow.ID, Input: "review", WorkspacePath: workspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewServer(s, nil, nil, "password", "http://localhost")
+	cookie := workflowAdmin(t, h)
+	failed := waitConnectorRun(t, h.workflows, run.ID, "failed")
+	if err := h.workflows.Stop(owner, run.ID, failed.Seq); err != nil {
+		t.Fatal(err)
+	}
+	stopped := waitConnectorRun(t, h.workflows, run.ID, "stopped")
+	connector.Args = []string{newScript}
+	connector.EnvRefs = map[string]string{"ACTIVE": "TEST_ACTIVE_REVIEW_REF", "NEW": "TEST_LEGACY_REVIEW_REF"}
+	broader, err := s.SaveConnector(owner, connector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/workflow-runs/" + run.ID + "/return"
+	body := map[string]any{
+		"seq": stopped.Seq, "target": "call", "summary": "use current registered review",
+		"command_revisions":               map[string]int64{connector.ID: broader.Revision},
+		"use_installed_command_arguments": true,
+		"use_installed_command_entry":     true,
+	}
+	if response := workflowRequest(t, h, cookie, "POST", path, body); response.Code != http.StatusBadRequest {
+		t.Fatalf("new environment alias accepted: HTTP %d: %s", response.Code, response.Body)
+	}
+	broader.EnvRefs = map[string]string{"ACTIVE": "TEST_LEGACY_REVIEW_REF"}
+	remapped, err := s.SaveConnector(owner, broader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body["command_revisions"] = map[string]int64{connector.ID: remapped.Revision}
+	if response := workflowRequest(t, h, cookie, "POST", path, body); response.Code != http.StatusBadRequest {
+		t.Fatalf("remapped environment alias accepted: HTTP %d: %s", response.Code, response.Body)
+	}
+	remapped.EnvRefs = map[string]string{"ACTIVE": "TEST_ACTIVE_REVIEW_REF"}
+	installed, err := s.SaveConnector(owner, remapped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body["command_revisions"] = map[string]int64{connector.ID: installed.Revision}
+	delete(body, "use_installed_command_entry")
+	if response := workflowRequest(t, h, cookie, "POST", path, body); response.Code != http.StatusBadRequest {
+		t.Fatalf("unrequested entry change accepted: HTTP %d: %s", response.Code, response.Body)
+	}
+	body["use_installed_command_entry"] = true
+	delete(body, "use_installed_command_arguments")
+	if response := workflowRequest(t, h, cookie, "POST", path, body); response.Code != http.StatusBadRequest {
+		t.Fatalf("entry change without adopting installed arguments: HTTP %d: %s", response.Code, response.Body)
+	}
+	body["use_installed_command_arguments"] = true
+	if response := workflowRequest(t, h, cookie, "POST", path, body); response.Code != http.StatusAccepted {
+		t.Fatalf("adopt installed entry: HTTP %d: %s", response.Code, response.Body)
+	}
+	finished := waitConnectorRun(t, h.workflows, run.ID, "completed")
+	if got := finished.Steps[0].Receipt; got == nil || got.Output != "old" || got.ExitCode == nil || *got.ExitCode != 20 {
+		t.Fatalf("prior failure receipt changed: %+v", got)
+	}
+	if got := finished.Steps[1].Receipt; got == nil || got.Output != "scoped" || got.CommandRevision != installed.Revision {
+		t.Fatalf("installed command did not run with fewer refs: %+v", got)
+	}
+	before := finished.Connectors[connector.ID]
+	if before.Args[0] != oldScript || before.EnvRefs["LEGACY"] != "TEST_LEGACY_REVIEW_REF" ||
+		finished.WorkspacePath != run.WorkspacePath {
+		t.Fatal("frozen configuration or workspace changed")
 	}
 }

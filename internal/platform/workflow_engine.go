@@ -425,10 +425,10 @@ func (e *WorkflowEngine) Stop(c Caller, id string, seq int) error {
 // Return requires a stopped or completed run. Completed history is immutable;
 // explicit review feedback starts a new execution only after workspace reacquisition.
 func (e *WorkflowEngine) Return(c Caller, id string, seq int, target, reason string, limits ...int) error {
-	return e.returnRun(c, id, seq, target, reason, nil, false, limits...)
+	return e.returnRun(c, id, seq, target, reason, nil, false, false, limits...)
 }
 
-func (e *WorkflowEngine) returnRun(c Caller, id string, seq int, target, reason string, revisions map[string]int64, useInstalledArgs bool, limits ...int) error {
+func (e *WorkflowEngine) returnRun(c Caller, id string, seq int, target, reason string, revisions map[string]int64, useInstalledArgs, useInstalledEntry bool, limits ...int) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	r, err := e.store.WorkflowRun(c, id)
@@ -481,6 +481,9 @@ func (e *WorkflowEngine) returnRun(c Caller, id string, seq int, target, reason 
 	if r.Definition.node(target).ID == "" || r.Seq >= newLimit {
 		return errors.New("invalid return target or execution limit reached")
 	}
+	if useInstalledEntry && (!useInstalledArgs || len(revisions) != 1) {
+		return errors.New("use_installed_command_entry requires the installed arguments and one command revision")
+	}
 	tx, err := e.store.DB.Begin()
 	if err != nil {
 		return err
@@ -508,7 +511,7 @@ func (e *WorkflowEngine) returnRun(c Caller, id string, seq int, target, reason 
 		return ErrConflict
 	}
 	if len(revisions) > 0 {
-		note, err := pinCommandRevisions(tx, current, owner, revisions, useInstalledArgs)
+		note, err := pinCommandRevisions(tx, current, owner, revisions, useInstalledArgs, useInstalledEntry)
 		if err != nil {
 			return err
 		}

@@ -172,13 +172,14 @@ func (h *Server) workflowRunCommand(w http.ResponseWriter, r *http.Request, c Ca
 		MaxSteps                     int              `json:"max_steps"`
 		CommandRevisions             map[string]int64 `json:"command_revisions,omitempty"`
 		UseInstalledCommandArguments bool             `json:"use_installed_command_arguments,omitempty"`
+		UseInstalledCommandEntry     bool             `json:"use_installed_command_entry,omitempty"`
 	}
 	if e := decode(w, r, &in); e != nil {
 		fail(w, e)
 		return
 	}
 	id := r.PathValue("id")
-	if (len(in.CommandRevisions) != 0 || in.UseInstalledCommandArguments) && !strings.HasSuffix(r.URL.Path, "/return") {
+	if (len(in.CommandRevisions) != 0 || in.UseInstalledCommandArguments || in.UseInstalledCommandEntry) && !strings.HasSuffix(r.URL.Path, "/return") {
 		fail(w, errors.New("command_revisions requires return"))
 		return
 	}
@@ -195,7 +196,7 @@ func (h *Server) workflowRunCommand(w http.ResponseWriter, r *http.Request, c Ca
 	case strings.HasSuffix(r.URL.Path, "/cancel"):
 		err = h.workflows.Cancel(c, id, in.Seq)
 	case strings.HasSuffix(r.URL.Path, "/return"):
-		err = h.workflows.returnRun(c, id, in.Seq, in.Target, in.Summary, in.CommandRevisions, in.UseInstalledCommandArguments, in.MaxSteps)
+		err = h.workflows.returnRun(c, id, in.Seq, in.Target, in.Summary, in.CommandRevisions, in.UseInstalledCommandArguments, in.UseInstalledCommandEntry, in.MaxSteps)
 	case strings.HasSuffix(r.URL.Path, "/resume"):
 		err = h.workflows.Resume(c, id, in.Seq, in.Message)
 	default:

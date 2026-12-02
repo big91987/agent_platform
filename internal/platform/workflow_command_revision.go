@@ -27,9 +27,9 @@ func effectiveRunCommand(q interface{ QueryRow(string, ...any) *sql.Row }, run s
 	return current, err
 }
 
-// Updates use the registered command at the same entry point. Adopting its
-// saved arguments requires an explicit choice during administrative return.
-func pinCommandRevisions(tx *sql.Tx, run WorkflowRun, owner Caller, revisions map[string]int64, useInstalledArgs bool) (string, error) {
+// Administrative return can pin an installed revision. An explicit entry
+// change can retire environment references, but cannot gain or remap them.
+func pinCommandRevisions(tx *sql.Tx, run WorkflowRun, owner Caller, revisions map[string]int64, useInstalledArgs, useInstalledEntry bool) (string, error) {
 	var notes []string
 	for id, revision := range revisions {
 		frozen, ok := run.Connectors[id]
@@ -49,23 +49,34 @@ func pinCommandRevisions(tx *sql.Tx, run WorkflowRun, owner Caller, revisions ma
 		}
 		if current.Kind != "command" || current.Executable != frozen.Executable ||
 			current.WorkspaceRoot != frozen.WorkspaceRoot || len(current.Args) == 0 ||
-			!maps.Equal(current.EnvRefs, frozen.EnvRefs) ||
-			!filepath.IsAbs(current.Args[0]) || !filepath.IsAbs(frozen.Args[0]) ||
-			filepath.Base(current.Args[0]) != filepath.Base(frozen.Args[0]) {
-			return "", errors.New("command revision must retain the executable, script name, workspace and environment references")
+			!filepath.IsAbs(current.Args[0]) || !filepath.IsAbs(prior.Args[0]) {
+			return "", errors.New("command revision must retain the executable and workspace, with an absolute installed script")
+		}
+		sameRefs := maps.Equal(current.EnvRefs, prior.EnvRefs)
+		if useInstalledEntry {
+			for name, ref := range current.EnvRefs {
+				if previous, ok := prior.EnvRefs[name]; !ok || previous != ref {
+					return "", errors.New("an installed command entry can only remove environment references")
+				}
+			}
+		} else if !sameRefs || filepath.Base(current.Args[0]) != filepath.Base(prior.Args[0]) {
+			return "", errors.New("command revision must retain the script name and environment references")
 		}
 		argsChanged := !slices.Equal(current.Args[1:], prior.Args[1:])
 		if !useInstalledArgs && (argsChanged || current.Args[0] == prior.Args[0]) {
 			return "", errors.New("command revision must change only the versioned script path")
 		}
-		if useInstalledArgs && slices.Equal(current.Args, prior.Args) {
-			return "", errors.New("command revision has no script or argument changes")
+		if useInstalledArgs && slices.Equal(current.Args, prior.Args) && sameRefs {
+			return "", errors.New("command revision has no script, argument or environment reference changes")
 		}
 		if err = connectorWorkspace(frozen, run.WorkspacePath); err != nil {
 			return "", err
 		}
 		next := prior
 		next.Args = slices.Clone(current.Args)
+		if useInstalledEntry {
+			next.EnvRefs = maps.Clone(current.EnvRefs)
+		}
 		next.Revision = revision
 		raw, err := json.Marshal(next)
 		if err != nil {
@@ -76,7 +87,9 @@ func pinCommandRevisions(tx *sql.Tx, run WorkflowRun, owner Caller, revisions ma
 			return "", err
 		}
 		note := fmt.Sprintf("%s %d→%d", id, prior.Revision, revision)
-		if argsChanged {
+		if useInstalledEntry {
+			note += "（采用已登记命令入口）"
+		} else if argsChanged {
 			note += "（采用已登记命令参数）"
 		}
 		notes = append(notes, note)
