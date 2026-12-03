@@ -575,6 +575,7 @@ class ClaudeProfileTest(unittest.TestCase):
                 "tests",
                 "code_review",
                 "qa",
+                "qa_check",
                 "approval",
                 "report",
                 "publish_check",
@@ -595,6 +596,7 @@ class ClaudeProfileTest(unittest.TestCase):
                 ("tests", "development"),
                 ("code_review", "development"),
                 ("qa", "development"),
+                ("qa_check", "qa"),
                 ("report", "qa"),
             },
         )
@@ -609,6 +611,7 @@ class ClaudeProfileTest(unittest.TestCase):
             "tests",
             "code_review",
             "qa",
+            "qa_check",
             "approval",
             "publish_check",
         ):
@@ -794,6 +797,56 @@ class ClaudeProfileTest(unittest.TestCase):
             git(root, "add", "--all")
             with self.assertRaisesRegex(ReviewedSourceChanged, "unlisted.log"):
                 verify_reviewed_tree(root, run, git(root, "write-tree"))
+
+    def test_qa_checks_the_same_artifacts_before_approval_and_publication(self):
+        graph = json.loads(Path(__file__).with_name("software-delivery.json").read_text())
+        routes = {(edge["source"], edge["route"]): edge["target"]
+                  for edge in configure(graph)["edges"]}
+        self.assertEqual(routes["qa", "next"], "qa_check")
+        self.assertEqual(routes["qa_check", "next"], "approval")
+        self.assertEqual(routes["qa_check", "failed"], "qa")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            git(root, "init")
+            run = {"run_id": "a" * 32, "previous_results": []}
+            directory = task_docs(run)
+            old_log = directory + "/qa/first.log"
+            new_log = directory + "/qa/exec-22/first.log"
+            old_fixture = directory + "/qa/fixture_test.go"
+            (root / new_log).parent.mkdir(parents=True)
+            (root / old_log).write_text("retained first run\n")
+            git(root, "add", "--all")
+            candidate = git(root, "write-tree")
+            run["previous_results"] = [
+                {"node_id": "code_review", "status": "completed", "connector_receipt": {
+                    "exit_code": 0, "output": json.dumps({"candidate": candidate,
+                        "exit_code": 0, "source_unchanged": True}),
+                }},
+                {"node_id": "qa", "status": "completed", "result": {
+                    "route": "next", "artifacts": [new_log, old_fixture],
+                }},
+            ]
+            (root / new_log).write_text("second run\n")
+            (root / directory / "pr.md").write_text("PR body\n")
+            git(root, "add", "--all")
+            with self.assertRaisesRegex(ValueError, "fixture_test.go"):
+                verify_reviewed_tree(root, run, git(root, "write-tree"))
+
+            run["previous_results"][-1]["result"]["artifacts"] = [new_log]
+            (root / directory / "pr.md").unlink()
+            (root / old_log).write_text("overwritten\n")
+            git(root, "add", "--all")
+            with self.assertRaisesRegex(ReviewedSourceChanged, "qa/first.log"):
+                verify_reviewed_tree(root, run, git(root, "write-tree"), pr_ready=False)
+            (root / old_log).write_text("retained first run\n")
+            git(root, "add", "--all")
+            verify_reviewed_tree(root, run, git(root, "write-tree"), pr_ready=False)
+            with self.assertRaisesRegex(ValueError, "pr.md"):
+                verify_reviewed_tree(root, run, git(root, "write-tree"))
+            (root / directory / "pr.md").write_text("PR body\n")
+            git(root, "add", "--all")
+            verify_reviewed_tree(root, run, git(root, "write-tree"))
 
     def test_install_retains_asset_versions_and_detects_local_drift(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -400,6 +400,10 @@ class ReviewedSourceChanged(ValueError):
     pass
 
 
+class InvalidQAEvidence(ValueError):
+    pass
+
+
 def verify_visual_evidence(workspace, run, tree, screenshot_tree, result):
     params = result.get("params") or {}
     mode = params.get("visual_evidence")
@@ -438,7 +442,7 @@ def verify_visual_evidence(workspace, run, tree, screenshot_tree, result):
             raise ValueError("Embed each delivered screenshot directly in the PR body: " + name)
 
 
-def verify_reviewed_tree(workspace, run, tree):
+def verify_reviewed_tree(workspace, run, tree, *, pr_ready=True):
     steps = run["previous_results"]
 
     positions = {
@@ -491,6 +495,33 @@ def verify_reviewed_tree(workspace, run, tree):
     ):
         raise ValueError("Missing completed QA handoff after the current code review")
     latest_artifacts = set(qa_steps[-1]["result"].get("artifacts", []))
+    entries = set()
+    files = git(workspace, "--literal-pathspecs", "ls-tree", "-rlz", tree, "--", directory)
+    for entry in files.split("\0"):
+        if entry:
+            metadata, name = entry.split("\t", 1)
+            mode, kind, _, size = metadata.split()
+            if mode == "100644" and kind == "blob" and 0 < int(size) <= 5 * 1024 * 1024:
+                entries.add(name)
+
+    def qa_artifact_allowed(name):
+        path = Path(name)
+        return (
+            path.is_relative_to(directory)
+            and ".." not in path.parts
+            and path.as_posix() == name
+            and path.suffix.lower() in extensions
+        )
+
+    invalid = [name for name in sorted(latest_artifacts)
+               if not qa_artifact_allowed(name) or name not in entries]
+    if invalid:
+        raise InvalidQAEvidence(
+            "QA attachments must be existing regular files under this task's documents, "
+            "use a publishable file type and fit within 5 MiB: " + ", ".join(invalid[:20])
+        )
+    if pr_ready and pr not in entries:
+        raise InvalidQAEvidence("Missing or invalid delivery document: " + pr)
     evidence = set()
     # Report can request additional QA for the same candidate. Retain evidence
     # already handed off against that review; a new review resets the scope.
@@ -498,13 +529,7 @@ def verify_reviewed_tree(workspace, run, tree):
         if step.get("status") != "completed":
             continue
         for name in (step.get("result") or {}).get("artifacts", []):
-            path = Path(name)
-            if (
-                path.is_relative_to(directory)
-                and ".." not in path.parts
-                and path.as_posix() == name
-                and path.suffix.lower() in extensions
-            ):
+            if qa_artifact_allowed(name):
                 evidence.add(name)
 
     # Use Git's tree modes and blob IDs, so executable-bit changes, links,
@@ -529,9 +554,11 @@ def verify_reviewed_tree(workspace, run, tree):
             + ", ".join(changed[:20])
         )
     if latest_artifacts.isdisjoint(added_evidence):
-        raise ValueError(
+        raise InvalidQAEvidence(
             "Latest QA handoff has no new evidence for the reviewed candidate"
         )
+    if not pr_ready:
+        return
     development = next((
         step["result"]
         for step in reversed(steps[:review_index])
@@ -554,9 +581,9 @@ def publish(workspace, run, scoped_docs=False, materials=False, reviewed_source=
         raise ValueError(
             "Current branch does not belong to this Run; no commit or push performed"
         )
-    if scoped_docs:
+    if scoped_docs and not reviewed_source:
         delivery_artifacts(workspace, run)
-    else:  # Frozen installations keep their previous path contract until upgraded.
+    elif not scoped_docs:  # Frozen installations keep their previous path contract until upgraded.
         for name in ("docs/workflow/qa.md", "docs/workflow/pr.md"):
             if not (workspace / name).is_file():
                 raise ValueError("Missing delivery artifact: " + name)
@@ -796,7 +823,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "operation",
-        choices=["prepare", "publish", "verify", "browser-recheck", "check-reviewed", "review-feedback"],
+        choices=["prepare", "publish", "verify", "browser-recheck", "check-qa", "check-reviewed", "review-feedback"],
     )
     parser.add_argument("--repository")
     parser.add_argument("--reviewed-source", action="store_true")
@@ -821,15 +848,17 @@ def main():
         feedback = review_feedback(run)
         print(json.dumps(feedback, ensure_ascii=False))
         raise SystemExit(0 if feedback["reason"] == "review_findings" else 20)
-    if args.operation == "check-reviewed":
+    if args.operation in ("check-qa", "check-reviewed"):
         from architecture_review import load_candidate_runtime
 
         run = json.load(sys.stdin)
         if Path(run["workspace_path"]).resolve() != Path.cwd():
             raise ValueError("Run workspace and process directory differ")
         try:
-            verify_reviewed_tree(Path.cwd(), run, load_candidate_runtime().candidate_commit())
-        except ReviewedSourceChanged as error:
+            verify_reviewed_tree(Path.cwd(), run, load_candidate_runtime().candidate_commit(),
+                                 pr_ready=args.operation == "check-reviewed")
+            check_publish_files(Path.cwd(), exclude_runtime=True)
+        except (InvalidQAEvidence, ReviewedSourceChanged) as error:
             print(error)
             raise SystemExit(10)
         return

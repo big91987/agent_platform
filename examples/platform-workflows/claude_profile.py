@@ -83,6 +83,7 @@ def configure(graph):
     }
     for node_id, label in (
         ("code_review", "架构审查"),
+        ("qa_check", "核对验收证据"),
         ("publish_check", "核对待发布源码"),
     ):
         nodes[node_id] = dict(
@@ -97,6 +98,7 @@ def configure(graph):
         "tests",
         "code_review",
         "qa",
+        "qa_check",
         "approval",
         "report",
         "publish_check",
@@ -125,7 +127,9 @@ def configure(graph):
             ("tests", "next", "code_review", "回归通过"),
             ("code_review", "next", "qa", "架构审查通过"),
             ("code_review", "failed", "development", "发现本次新增或加重问题"),
-            ("qa", "next", "approval", "验收通过"),
+            ("qa", "next", "qa_check", "验收通过"),
+            ("qa_check", "next", "approval", "证据可发布"),
+            ("qa_check", "failed", "qa", "修正验收附件"),
             ("approval", "next", "report", "同意交付"),
             ("report", "next", "publish_check", "交付说明就绪"),
             ("publish_check", "next", "publish", "源码与审查一致"),

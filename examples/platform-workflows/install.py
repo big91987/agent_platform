@@ -914,7 +914,7 @@ def main():
     connectors = {}
     connector_roles = ["prepare", "issue", "tests", "publish", "pr", "comment"]
     if args.template == "claude-delivery":
-        connector_roles.extend(("code_review", "publish_check"))
+        connector_roles.extend(("code_review", "qa_check", "publish_check"))
     if args.template == "product-e2e":
         connector_roles.append("report_publish")
     for role in connector_roles:
@@ -956,8 +956,9 @@ def main():
                 args.disable_command_timeouts is None and prior_timeout == -1
             ):
                 spec["timeout_seconds"] = -1
-            if role == "publish_check":
-                command = [str(HERE / "repository.py"), "check-reviewed"]
+            if role in ("qa_check", "publish_check"):
+                operation = "check-qa" if role == "qa_check" else "check-reviewed"
+                command = [str(HERE / "repository.py"), operation]
                 spec["failure_exit_codes"] = [10]
             if role == "publish" and args.template == "claude-delivery":
                 command.append("--reviewed-source")
@@ -999,10 +1000,10 @@ def main():
             )
             if role == "code_review":
                 spec["env_refs"].update(review_refs)
-            if role not in ("tests", "code_review", "publish_check"):
+            if role not in ("tests", "code_review", "qa_check", "publish_check"):
                 spec["env_refs"]["GH_TOKEN"] = args.token_env
         connector = installation.apply("connectors", "connector-" + role, spec)
-        if role in ("code_review", "publish_check") and connector.get("failure_exit_codes") != [10]:
+        if role in ("code_review", "qa_check", "publish_check") and connector.get("failure_exit_codes") != [10]:
             raise ValueError("Update the platform to support selective failure exits before installing this workflow")
         connectors[role] = connector["id"]
         api.call("POST", "/api/connectors/" + connectors[role] + "/check", {})
