@@ -10,12 +10,74 @@ import architecture_delta
 from architecture_review import (
     compare_findings,
     incremental_review,
+    previous_model_pass,
     rework_handoff,
     verified_review_findings,
 )
 
 
 class IncrementalReviewTest(unittest.TestCase):
+    def test_review_scope_changes_with_architecture_input_and_not_rework_prose(self):
+        baseline = {"kind": "architecture-review", "snapshot": "base", "hashes": {},
+                    "rules": {"findings": []}, "review_checks": []}
+        candidate = {**baseline, "snapshot": "candidate", "hashes": {"src.go": "changed"}}
+
+        def git(*args):
+            return b"@@ -0,0 +1 @@\n+newDependency()" if "diff" in args else b""
+
+        def inspect(snapshot, handoff=None, prior=None, engine="reviewer1"):
+            with tempfile.TemporaryDirectory() as temporary, \
+                    patch.object(architecture_delta, "bundle", side_effect=[baseline, snapshot]), \
+                    patch.object(architecture_delta, "review_changes", return_value={
+                        "reviewed_paths": ["src.go"], "findings": [], "blockers": [],
+                    }) as model:
+                root = Path(temporary)
+                report = architecture_delta.inspect(
+                    root, root, root, git, "base", compare_findings, handoff=handoff,
+                    model_identity=engine, prior_model_pass=prior,
+                )
+                self.assertEqual(json.loads((root / "architecture-disposition.json").read_text()), report)
+                return report, model.call_count
+
+        first, calls = inspect(candidate, {"review_seq": 3, "summary": "Compare with main."})
+        self.assertEqual(calls, 1)
+        prior = (4, first["model_scope_sha256"])
+        same, calls = inspect(candidate, prior=prior)
+        self.assertEqual(calls, 0)
+        self.assertEqual(same["model_reused_from"], 4)
+        self.assertEqual(same["model_scope_sha256"], first["model_scope_sha256"])
+        for snapshot, engine in (
+            ({**candidate, "review_checks": [{"name": "dependency"}]}, "reviewer1"),
+            ({**candidate, "hashes": {"src.go": "different"}}, "reviewer1"),
+            (candidate, "reviewer2"),
+        ):
+            with self.subTest(snapshot=snapshot, engine=engine):
+                changed, calls = inspect(snapshot, prior=prior, engine=engine)
+                self.assertEqual(calls, 1)
+                self.assertNotEqual(changed["model_scope_sha256"], prior[1])
+                self.assertNotIn("model_reused_from", changed)
+
+    def test_reuse_requires_the_latest_pass_and_attested_original_model_execution(self):
+        scope = "a" * 64
+        clean = {"source_unchanged": True, "review_mode": "incremental", "exit_code": 0,
+                 "architecture_model_status": "no_findings", "tool_exit_codes": {"archcheck": 0},
+                 "regressions": 0, "unresolved": 0, "errors": [], "model_scope_sha256": scope}
+
+        def step(seq, summary, **failure):
+            return {"seq": seq, "node_id": "code_review", "status": "completed", "result": {"route": "next"},
+                    "connector_receipt": {"kind": "command", "exit_code": 0, "log": {"truncated": False},
+                                          "output": json.dumps({**clean, **summary}), **failure}}
+
+        actual = step(4, {"model_called": True, "model_batches": {"planned": 1, "completed": 1}})
+        reused = step(6, {"model_called": False, "model_reused_from": 4})
+        self.assertEqual(previous_model_pass([actual]), (4, scope))
+        self.assertEqual(previous_model_pass([actual, reused]), (4, scope))
+        self.assertIsNone(previous_model_pass([reused]))
+        self.assertIsNone(previous_model_pass([actual, step(6, {}, exit_code=10)]))
+        self.assertIsNone(previous_model_pass([actual, step(6, {}, log={"truncated": True})]))
+        self.assertIsNone(previous_model_pass([actual, step(6, {"source_unchanged": False})]))
+        self.assertIsNone(previous_model_pass([actual, step(6, {"model_scope_sha256": None})]))
+
     def test_single_batch_receives_project_module_declaration(self):
         policy = '{"modules":[{"name":"reports","paths":["internal/reports/*.go"]}]}'
         request = architecture_delta.review_request(

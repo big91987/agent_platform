@@ -178,6 +178,62 @@ def verified_review_findings(summary):
     return decision(codes["archcheck"], status, True) == 10
 
 
+def successful_incremental_model_pass(step):
+    receipt = step.get("connector_receipt") or {}
+    if (
+        step.get("status") != "completed"
+        or (step.get("result") or {}).get("route") != "next"
+        or receipt.get("kind") != "command"
+        or receipt.get("exit_code") != 0
+        or (receipt.get("log") or {}).get("truncated") is not False
+        or type(step.get("seq")) is not int
+        or step["seq"] <= 0
+    ):
+        return None
+    try:
+        summary = json.loads(receipt["output"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not isinstance(summary, dict) or not (
+        summary.get("exit_code") == 0
+        and summary.get("source_unchanged") is True
+        and summary.get("review_mode") == "incremental"
+        and summary.get("architecture_model_status") == "no_findings"
+        and summary.get("tool_exit_codes") == {"archcheck": 0}
+        and summary.get("regressions") == summary.get("unresolved") == 0
+        and not summary.get("errors")
+        and re.fullmatch(r"[0-9a-f]{64}", str(summary.get("model_scope_sha256", "")))
+    ):
+        return None
+    return summary
+
+
+def previous_model_pass(steps):
+    reviews = [step for step in steps if step.get("node_id", step.get("node")) == "code_review"]
+    if not reviews:
+        return None
+    latest = reviews[-1]
+    summary = successful_incremental_model_pass(latest)
+    if not summary:
+        return None
+    scope = summary["model_scope_sha256"]
+    origin = latest["seq"]
+    if summary.get("model_called") is False:
+        origin = summary.get("model_reused_from")
+        if type(origin) is not int or origin >= latest["seq"]:
+            return None
+        step = next((row for row in reviews[:-1] if row.get("seq") == origin), {})
+        summary = successful_incremental_model_pass(step)
+        if not summary or summary["model_scope_sha256"] != scope:
+            return None
+    batches = summary.get("model_batches") or {}
+    if summary.get("model_called") is True and isinstance(batches, dict):
+        planned = batches.get("planned")
+        if type(planned) is int and planned > 0 and batches.get("completed") == planned:
+            return origin, scope
+    return None
+
+
 def prepared_head(context):
     rows = [
         row
@@ -309,6 +365,7 @@ def review(args, candidate_git, workspace, private):
         return run_archcheck(
             args, candidate_git, arch, output, workspace, base, before, candidate,
             handoff=rework_handoff(context["previous_results"]),
+            prior_model_pass=previous_model_pass(context["previous_results"]),
         )
 
 
@@ -593,11 +650,14 @@ def full_review(arch, checkout, output, candidate_git, base, candidate):
     return code, arch_exit_code, status, comparison, errors
 
 
-def incremental_review(arch, checkout, output, candidate_git, base, handoff=None):
+def incremental_review(arch, checkout, output, candidate_git, base, handoff=None, *, model_identity=None, prior_model_pass=None):
     from architecture_delta import inspect
 
     try:
-        report = inspect(arch, checkout, output, candidate_git.git, base, compare_findings, handoff=handoff)
+        report = inspect(
+            arch, checkout, output, candidate_git.git, base, compare_findings, handoff=handoff,
+            model_identity=model_identity, prior_model_pass=prior_model_pass,
+        )
     except (OSError, KeyError, ValueError, TypeError, subprocess.SubprocessError) as exc:
         return 20, 2, "incomplete", {"review_mode": "incremental"}, [str(exc)]
     if path := report.get("module_assignment_path"):
@@ -617,6 +677,9 @@ def incremental_review(arch, checkout, output, candidate_git, base, handoff=None
         "advisories": counts["advisory"],
         "unresolved": int(bool(error)),
     }
+    for key in ("model_scope_sha256", "model_reused_from"):
+        if key in report:
+            comparison[key] = report[key]
     if "model_batch_count" in report:
         comparison["model_batches"] = {
             "planned": report["model_batch_count"],
@@ -633,13 +696,31 @@ def incremental_review(arch, checkout, output, candidate_git, base, handoff=None
     )
 
 
-def run_archcheck(args, candidate_git, arch, output, workspace, base, before, candidate, handoff=None):
+def run_archcheck(args, candidate_git, arch, output, workspace, base, before, candidate, handoff=None, *, prior_model_pass=None):
+    from architecture_delta import official_flash
     from asset_snapshot import tree_digest, verify_arch_parsers
 
     checkout = Path.cwd()
     frozen = candidate_git.candidate_snapshot()
     if args.incremental:
-        result = incremental_review(arch, checkout, output, candidate_git, base, handoff=handoff)
+        url = os.environ.get("CODE_REVIEW_URL", "")
+        model = os.environ.get("CODE_REVIEW_MODEL", "")
+        runner = Path(__file__).resolve()
+        driver = (
+            runner.parents[1] / "arch-template/tool/model_reviewer.py"
+            if official_flash(url, model) else arch / "model_reviewer.py"
+        )
+        model_identity = {
+            "tool": args.arch_digest,
+            "transport": [url, model],
+            "reviewer": [hashlib.sha256(path.read_bytes()).hexdigest() for path in (
+                runner, runner.with_name("architecture_delta.py"), driver,
+            ) if path.is_file()],
+        }
+        result = incremental_review(
+            arch, checkout, output, candidate_git, base, handoff=handoff,
+            model_identity=model_identity, prior_model_pass=prior_model_pass,
+        )
     else:
         result = full_review(arch, checkout, output, candidate_git, base, candidate)
     code, arch_exit_code, status, comparison, errors = result

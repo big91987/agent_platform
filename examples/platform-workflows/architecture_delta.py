@@ -1,5 +1,6 @@
 """Review deterministic architecture rules and only the model-facing source diff."""
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -124,7 +125,7 @@ def number_changes(changed):
     return annotated, changes
 
 
-def inspect(tool, checkout, output, git, base, compare_findings, handoff=None):
+def inspect(tool, checkout, output, git, base, compare_findings, handoff=None, *, model_identity=None, prior_model_pass=None):
     baseline = checkout.parent / "baseline"
     git(checkout, "worktree", "add", "--quiet", "--detach", str(baseline), base)
     try:
@@ -162,11 +163,27 @@ def inspect(tool, checkout, output, git, base, compare_findings, handoff=None):
     try:
         if changed and not static_regressions:
             annotated, changes = number_changes(changed)
+            source_context = review_context(before, after, changed)
+            scope = {
+                "engine": model_identity,
+                "base": base,
+                "baseline_snapshot": before["snapshot"],
+                "baseline_hashes": before["hashes"],
+                "candidate_hashes": after["hashes"],
+                "request": review_request(after, annotated),
+                "source_context": source_context,
+            }
+            report["model_scope_sha256"] = hashlib.sha256(
+                json.dumps(scope, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest()
+            if prior_model_pass and prior_model_pass[1] == report["model_scope_sha256"]:
+                report["model_reused_from"] = prior_model_pass[0]
+                return report
             candidate = dict(after)
             if handoff:
                 candidate["rework_evidence"] = handoff
             if encoded_size(review_request(candidate, annotated)) > request_limit() - 600:
-                candidate["incremental_context"] = review_context(before, after, changed)
+                candidate["incremental_context"] = source_context
             batches = review_batches(candidate, annotated)
             report["model_batch_count"] = len(batches)
             report["model_batches"] = []
