@@ -59,8 +59,11 @@ def valid_source_path(path):
 
 
 def bundle(tool, checkout):
+    # This complete snapshot stays local for source comparison and evidence checks.
+    # review_batches applies the provider request limit to the selected diff.
     result = subprocess.run(
-        [sys.executable, "-I", str(tool / "archcheck.py"), "bundle", "--root", str(checkout)],
+        [sys.executable, "-I", str(tool / "archcheck.py"), "bundle",
+         "--max-bytes", str(sys.maxsize), "--root", str(checkout)],
         capture_output=True, timeout=120,
     )
     if result.returncode == 2:

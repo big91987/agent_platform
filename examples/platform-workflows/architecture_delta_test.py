@@ -17,6 +17,32 @@ from architecture_review import (
 
 
 class IncrementalReviewTest(unittest.TestCase):
+    def test_collects_full_local_inputs_for_a_large_incremental_review(self):
+        tool_source = Path(__file__).resolve().parents[1] / "arch-template" / "tool"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            tool, checkout = root / "tool", root / "project"
+            tool.mkdir()
+            (tool / "archcheck.py").write_text(
+                f"import sys\nsys.path.insert(0, {str(tool_source)!r})\n"
+                "from archcheck.cli import main\nraise SystemExit(main())\n"
+            )
+            (checkout / "src").mkdir(parents=True)
+            (checkout / "go.mod").write_text("module example.test/large-review\n")
+            (checkout / "architecture.json").write_text(json.dumps({
+                "source_roots": ["src"],
+                "languages": ["go"],
+                "modules": [{"name": "src", "paths": ["src/*.go"]}],
+            }))
+            text = "package src\n/*" + ("context " * 275_000) + "*/\n"
+            (checkout / "src/source.go").write_text(text)
+
+            with patch.dict(os.environ, {"GOCACHE": str(root / "go-cache")}):
+                snapshot = architecture_delta.bundle(tool, checkout)
+
+        self.assertEqual(snapshot["kind"], "architecture-review")
+        self.assertEqual(snapshot["sources"]["src/source.go"], text)
+
     def test_review_scope_changes_with_architecture_input_and_not_rework_prose(self):
         baseline = {"kind": "architecture-review", "snapshot": "base", "hashes": {},
                     "rules": {"findings": []}, "review_checks": []}
