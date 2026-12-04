@@ -361,6 +361,24 @@ class IncrementalReviewTest(unittest.TestCase):
         actual = {name: "\n".join(parts) for name, parts in reconstructed.items()}
         self.assertEqual(actual, architecture_delta.number_changes(inputs)[0])
 
+    def test_go_architecture_finding_needs_more_than_explanatory_comments(self):
+        candidate = {"snapshot": "candidate", "review_checks": [{"name": "boundary"}]}
+        diff, changes = architecture_delta.number_changes({
+            "src.go": "@@ -1 +1,3 @@\n-// Previous explanation.\n"
+                      "+// Explains the shared boundary.\n+callOtherModule()\n+//go:embed behavior.json",
+        })
+        finding = {"check": "boundary", "disposition": "new_or_extended", "reason": "Changes a boundary"}
+        result = {"reviewed_paths": ["src.go"], "blockers": [], "findings": [finding]}
+        for ids in (["C2"], ["C1", "C2"]):
+            with self.subTest(ids=ids), self.assertRaisesRegex(ValueError, "only explanatory Go comments"):
+                finding["change_ids"] = ids
+                architecture_delta.validate(result, candidate, diff, changes)
+        for ids in (["C2", "C3"], ["C4"]):
+            with self.subTest(ids=ids):
+                finding["change_ids"] = ids
+                checked, = architecture_delta.validate(result, candidate, diff, changes)
+                self.assertEqual(checked["finding"]["evidence"], [changes[identifier] for identifier in ids])
+
     def test_model_cannot_cite_a_changed_line_from_another_batch(self):
         candidate = {"snapshot": "candidate", "review_checks": [{"name": "boundary"}]}
         diff, changes = architecture_delta.number_changes({

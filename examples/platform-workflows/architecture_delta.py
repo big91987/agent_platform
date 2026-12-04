@@ -221,6 +221,7 @@ def inspect(tool, checkout, output, git, base, compare_findings, handoff=None, *
                         "Review this identical diff and return the complete response. Keep every supported finding. "
                         "For each finding, use a supplied check name and disposition, explain the material change, "
                         "and cite only distinct bracketed change IDs copied verbatim from this batch's diffs. "
+                        "Cite a code change or Go directive to support a Go finding; comments alone only explain it. "
                         "Omit rows whose reason explicitly says the change is not a finding. "
                         "Put genuinely missing context in blockers."
                     )}
@@ -338,6 +339,7 @@ def review_request(candidate, changed):
             "Only report conclusions supported by the diff in findings. Put genuine missing required context in blockers. "
             "Omit changes permitted by the supplied checks. Never label a row as a finding if its reason disclaims it. "
             "Cite the existing bracketed change IDs verbatim, without repeating the code or inventing line numbers. "
+            "An ordinary Go line comment can explain a finding, but cannot be its only changed evidence. "
             "A patch can be a contiguous excerpt for the named path. Use only the changes shown in this request. "
             "Use candidate_context when supplied to understand replacements and post-change dependencies across batches. "
             "Context supports interpretation only; it supplies no citable changed lines for this batch. "
@@ -419,6 +421,13 @@ def review_changes(tool, candidate, changed):
     return reviewer.review(request, url, token, model)
 
 
+def explanatory_go_comment(evidence):
+    if not evidence["path"].endswith(".go"):
+        return False
+    line = evidence["line"][1:].lstrip()
+    return line.startswith("//") and not re.match(r"//(?:go:|(?:line|export)\s|\s*(?:\+build\b|#))", line)
+
+
 def validate(result, candidate, changed, changes):
     if (
         not isinstance(result, dict)
@@ -461,6 +470,9 @@ def validate(result, candidate, changed, changes):
             or len(ids) != len(set(ids)) or not finding["reason"].strip()
         ):
             raise CausalEvidenceError("Incremental architecture finding has no causal changed line")
+        evidence = [changes[identifier] for identifier in ids]
+        if all(explanatory_go_comment(line) for line in evidence):
+            raise CausalEvidenceError("Blocking architecture finding cites only explanatory Go comments")
         if re.search(
             r"(?:^|[.!?]\s+)\s*not\s+raising\s+(?:(?:this|it)\s+)?as\s+a\s+finding\b",
             finding["reason"],
@@ -469,6 +481,6 @@ def validate(result, candidate, changed, changes):
             raise CausalEvidenceError("Blocking architecture finding explicitly disclaims its verdict")
         findings.append({
             "kind": "model", "disposition": finding["disposition"],
-            "finding": {**finding, "evidence": [changes[identifier] for identifier in ids]},
+            "finding": {**finding, "evidence": evidence},
         })
     return findings
