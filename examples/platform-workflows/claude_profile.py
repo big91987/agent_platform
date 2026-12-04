@@ -64,7 +64,7 @@ def configure(graph):
                 "after": {"type": "array", "items": {"type": "string"}},
             },
         },
-        "instructions": "涉及界面视觉或交互变化时填 before_after，并按相同顺序提交研发产出的前、后 PNG 路径，同时列入 artifacts。纯非视觉改动填写 not_applicable。",
+        "instructions": "涉及界面视觉或交互变化时填 before_after。before 和 after 只填同一场景和尺寸的一一配对 PNG，数量相同、顺序对应，并都列入 artifacts。只有改动后图的额外尺寸只放 artifacts。当前迭代仅修正文档或声明时，整项需求的视觉改动仍需同版配对。整项需求没有视觉改动时填写 not_applicable。",
     }}
     result.setdefault("input_choices", []).append({
         "key": "delivery_confirmation",

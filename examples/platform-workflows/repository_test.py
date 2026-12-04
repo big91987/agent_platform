@@ -119,6 +119,61 @@ class RepositoryTest(unittest.TestCase):
         verify()
         self.assertEqual(record.read_text(), "xxx")
 
+    def test_visual_handoff_is_checked_before_running_fixed_tests(self):
+        self.run["previous_results"] = [{
+            "node_id": "development", "status": "completed", "result": {
+                "route": "next", "params": {"visual_evidence": "before_after",
+                    "before": ["before.png"], "after": ["paired.png", "supplement.png"]},
+            },
+        }]
+        marker = self.root / "fixed-test"
+        command = [sys.executable, "-c", f"from pathlib import Path; Path({str(marker)!r}).touch()"]
+        with self.assertRaisesRegex(ValueError, "paired before and after screenshots"):
+            repo.run_tests(self.workspace, self.run, command, reviewed_source=True)
+        self.assertFalse(marker.exists())
+
+    def test_fixed_test_reuse_after_only_reviewed_release_attachments(self):
+        marker = self.root / "fixed-test"
+        command = [sys.executable, "-c", f"from pathlib import Path; Path({str(marker)!r}).touch()"]
+
+        def verify():
+            with contextlib.redirect_stdout(io.StringIO()) as stream:
+                self.assertEqual(repo.run_tests(self.workspace, self.run, command,
+                                                reuse_pass=True, reviewed_source=True), 0)
+            return json.loads(stream.getvalue().splitlines()[0])
+
+        first = verify()
+        marker.unlink()
+        candidate = repo.git(self.workspace, "rev-parse", "HEAD")
+        docs = Path(repo.task_docs(self.run))
+        qa = docs / "qa/round-4/acceptance.log"
+        (self.workspace / qa).parent.mkdir(parents=True)
+        (self.workspace / qa).write_text("Accepted on this version")
+        (self.workspace / docs / "pr.md").write_text("Delivery summary")
+        self.run["previous_results"] = [
+            {"seq": 2, "node_id": "tests", "status": "completed", "result": {"route": "next"},
+             "connector_receipt": {"kind": "command", "exit_code": 0, "log": {"truncated": False},
+                                   "output": json.dumps(first)}},
+            {"seq": 3, "node_id": "code_review", "status": "completed", "result": {"route": "next"},
+             "connector_receipt": {"kind": "command", "exit_code": 0, "log": {"truncated": False},
+                                   "output": json.dumps({"candidate": candidate, "source_unchanged": True,
+                                                         "exit_code": 0})}},
+            {"seq": 4, "node_id": "qa", "status": "completed",
+             "result": {"route": "next", "artifacts": [qa.as_posix()]}},
+        ]
+        reused = verify()
+        self.assertEqual(reused["original_seq"], 2)
+        self.assertEqual(reused["fixed_test_input"], first["fixed_test_input"])
+        self.assertFalse(marker.exists())
+        (self.workspace / "README.md").write_text("Changed input")
+        self.assertEqual(verify()["mode"], "executed")
+        self.assertTrue(marker.is_file())
+        marker.unlink()
+        (self.workspace / "README.md").write_text("Example\n")
+        (self.workspace / docs / "stray.txt").write_text("Undeclared input")
+        self.assertEqual(verify()["mode"], "executed")
+        self.assertTrue(marker.is_file())
+
     def test_verification_uses_only_the_requested_suite(self):
         marker = self.root / "suites"
 

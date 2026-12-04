@@ -404,7 +404,17 @@ class InvalidQAEvidence(ValueError):
     pass
 
 
-def verify_visual_evidence(workspace, run, tree, screenshot_tree, result):
+def latest_development_handoff(steps):
+    return next((
+        step["result"]
+        for step in reversed(steps)
+        if step.get("node_id", step.get("node")) == "development"
+        and step.get("status") == "completed"
+        and (step.get("result") or {}).get("route") == "next"
+    ), {})
+
+
+def visual_screenshot_pairs(result):
     params = result.get("params") or {}
     mode = params.get("visual_evidence")
     if mode in (None, "not_applicable"):
@@ -412,7 +422,18 @@ def verify_visual_evidence(workspace, run, tree, screenshot_tree, result):
     before, after = params.get("before"), params.get("after")
     if (mode != "before_after" or not isinstance(before, list)
             or not isinstance(after, list) or not before or len(before) != len(after)):
-        raise ValueError("Visual delivery requires paired before and after screenshots")
+        raise ValueError(
+            "Visual delivery requires paired before and after screenshots. "
+            "Only matching pairs belong in before and after; put supplemental images in artifacts."
+        )
+    return before, after
+
+
+def verify_visual_evidence(workspace, run, tree, screenshot_tree, result):
+    pairs = visual_screenshot_pairs(result)
+    if not pairs:
+        return
+    before, after = pairs
     repo_name = remote_repository(git(workspace, "remote", "get-url", "origin"))
     branch = branch_for(run)
     directory = task_docs(run)
@@ -540,9 +561,12 @@ def verify_reviewed_tree(workspace, run, tree, *, pr_ready=True):
     fields = raw.rstrip("\0").split("\0") if raw else []
     changed = []
     added_evidence = set()
+    added_report = set()
     for metadata, name in zip(fields[::2], fields[1::2], strict=True):
         _, new_mode, _, _, status = metadata.split()
         if new_mode == "100644" and name == pr and status in ("A", "M"):
+            if status == "A" and pr in entries:
+                added_report.add(pr)
             continue
         if new_mode == "100644" and status == "A" and name in evidence:
             added_evidence.add(name)
@@ -558,14 +582,8 @@ def verify_reviewed_tree(workspace, run, tree, *, pr_ready=True):
             "Latest QA handoff has no new evidence for the reviewed candidate"
         )
     if not pr_ready:
-        return
-    development = next((
-        step["result"]
-        for step in reversed(steps[:review_index])
-        if step.get("node_id", step.get("node")) == "development"
-        and step.get("status") == "completed"
-        and (step.get("result") or {}).get("route") == "next"
-    ), {})
+        return (added_evidence & entries) | added_report
+    development = latest_development_handoff(steps[:review_index])
     if "visual_evidence" in (development.get("params") or {}):
         verify_visual_evidence(workspace, run, tree, candidate, development)
     else:
@@ -622,7 +640,8 @@ def publish(workspace, run, scoped_docs=False, materials=False, reviewed_source=
     }
 
 
-def regression_input(workspace, run, command, *, include_review_evidence=False, change_context=None):
+def regression_input(workspace, run, command, *, include_review_evidence=False,
+                     change_context=None, release_files=()):
     from architecture_review import load_candidate_runtime
 
     runtime = load_candidate_runtime()
@@ -652,7 +671,7 @@ def regression_input(workspace, run, command, *, include_review_evidence=False, 
         review_evidence = not include_review_evidence and re.fullmatch(
             re.escape(directory) + r"/development/review-evidence-[a-zA-Z0-9_-]+[.]md", path
         )
-        if (path in reports or review_evidence) and mode.startswith(b"100644 blob ") and not (workspace / path).is_symlink():
+        if (path in reports or review_evidence or path in release_files) and mode.startswith(b"100644 blob ") and not (workspace / path).is_symlink():
             fingerprint["files"].pop(path, None)
             entries.remove(entry)
     data = json.dumps(fingerprint, sort_keys=True).encode()
@@ -724,6 +743,7 @@ def run_tests(workspace, run, command, base="main", *, reuse_pass=False,
     ):
         raise ValueError("Fixed test command must be a non-empty argv array")
     if reviewed_source:
+        visual_screenshot_pairs(latest_development_handoff(run.get("previous_results", [])))
         check_publish_files(workspace, exclude_runtime=True)
     pending = subprocess.run(
         ["git", "-C", str(workspace), "rev-parse", "--verify", "MERGE_HEAD"],
@@ -764,6 +784,21 @@ def run_tests(workspace, run, command, base="main", *, reuse_pass=False,
                 workspace, run, command, include_review_evidence=True, change_context=change_context,
             )
             original = previous_regression(run, digest, legacy_digest)
+        if not original and reviewed_source:
+            from architecture_review import load_candidate_runtime
+
+            try:
+                candidate = load_candidate_runtime().candidate_commit(workspace)
+                release_files = verify_reviewed_tree(workspace, run, candidate, pr_ready=False)
+            except (KeyError, ValueError, subprocess.CalledProcessError):
+                release_files = ()
+            if release_files:
+                filtered = regression_input(
+                    workspace, run, command, release_files=release_files, change_context=change_context,
+                )
+                original = previous_regression(run, filtered)
+                if original:
+                    digest = filtered
         print(json.dumps({
             "fixed_test_input": digest,
             "mode": "reused" if original else "executed",
