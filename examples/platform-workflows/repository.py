@@ -707,7 +707,8 @@ def failed_regression_for_recheck(run):
     raise ValueError("Host browser recheck requires the latest fixed regression to have a retained failure")
 
 
-def run_tests(workspace, run, command, base="main", *, reuse_pass=False, quick_command=None, incremental=False):
+def run_tests(workspace, run, command, base="main", *, reuse_pass=False,
+              quick_command=None, incremental=False, reviewed_source=False):
     scope = "incremental" if incremental else (run.get("parameters") or {}).get("test_scope", "full")
     if scope not in ("quick", "full", "incremental") or (scope == "incremental" and not incremental):
         raise ValueError("Test scope must be quick or full")
@@ -722,6 +723,8 @@ def run_tests(workspace, run, command, base="main", *, reuse_pass=False, quick_c
         or any(not isinstance(x, str) or not x or "\0" in x for x in command)
     ):
         raise ValueError("Fixed test command must be a non-empty argv array")
+    if reviewed_source:
+        check_publish_files(workspace, exclude_runtime=True)
     pending = subprocess.run(
         ["git", "-C", str(workspace), "rev-parse", "--verify", "MERGE_HEAD"],
         capture_output=True,
@@ -882,6 +885,7 @@ def main():
                 reuse_pass=args.reuse_passed_tests,
                 quick_command=json.loads(args.quick_test_command) if args.quick_test_command else None,
                 incremental=args.incremental,
+                reviewed_source=args.reviewed_source,
             )
         )
     if args.operation == "browser-recheck":

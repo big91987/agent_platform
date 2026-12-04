@@ -942,7 +942,7 @@ def main():
             if role == "tests" and quick_command is not None:
                 command += ["--quick-test-command", json.dumps(quick_command)]
             if role == "tests" and args.template == "claude-delivery":
-                command.append("--reuse-passed-tests")
+                command.extend(("--reuse-passed-tests", "--reviewed-source"))
                 if incremental:
                     command.append("--incremental")
             if role == "code_review":

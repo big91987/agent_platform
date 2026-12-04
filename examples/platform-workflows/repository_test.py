@@ -50,6 +50,24 @@ class RepositoryTest(unittest.TestCase):
             "workspace_path": str(self.workspace),
         }
 
+    def test_delivery_tests_reject_oversized_output_before_running(self):
+        output = self.workspace / "temporary-build"
+        with output.open("wb") as file:
+            file.truncate(5 * 1024 * 1024 + 1)
+        output.chmod(0o755)
+        marker = self.root / "test-ran"
+        command = [sys.executable, "-c", f"from pathlib import Path; Path({str(marker)!r}).touch()"]
+        with self.assertRaisesRegex(ValueError, "publication limit: temporary-build"):
+            repo.run_tests(self.workspace, self.run, command, reviewed_source=True)
+        self.assertFalse(marker.exists())
+
+        ignored = self.workspace / "test-results"
+        ignored.mkdir()
+        (self.workspace / ".gitignore").write_text("/test-results/\n")
+        output.rename(ignored / output.name)
+        self.assertEqual(repo.run_tests(self.workspace, self.run, command, reviewed_source=True), 0)
+        self.assertTrue(marker.is_file())
+
     def test_fixed_tests_reuse_only_same_input_after_a_complete_pass(self):
         record = self.root / "checks"
         command = [sys.executable, "-c", (
