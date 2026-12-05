@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import subprocess
@@ -5,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from asset_snapshot import (
@@ -954,6 +956,56 @@ class ClaudeProfileTest(unittest.TestCase):
             self.assertEqual(
                 snapshot(source, root / "installed", False, receipt)[0], installed
             )
+
+    def test_review_checks_out_pinned_main_separately_from_pending_merge_candidate(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            workspace, private, tool = root / "task", root / "private", root / "tool"
+            for path in (workspace, private, tool):
+                path.mkdir()
+            runtime = load_candidate_runtime()
+            runtime.git(workspace, "init", "--quiet", "--initial-branch=main")
+            runtime.git(workspace, "config", "user.name", "Fixture")
+            runtime.git(workspace, "config", "user.email", "fixture@example.invalid")
+
+            def commit_file(name, value):
+                (workspace / name).write_text(value)
+                runtime.git(workspace, "add", "--", name)
+                runtime.git(workspace, "commit", "--quiet", "-m", name)
+
+            commit_file("original.txt", "old main")
+            runtime.git(workspace, "branch", "feature")
+            commit_file("new-main.txt", "new main")
+            base = runtime.git(workspace, "rev-parse", "HEAD").decode().strip()
+            runtime.git(workspace, "checkout", "--quiet", "feature")
+            commit_file("feature.txt", "verified feature")
+            runtime.git(workspace, "merge", "--quiet", "--no-commit", "main")
+            branch = runtime.git(workspace, "rev-parse", "HEAD").decode().strip()
+            self.assertNotEqual(base, branch)
+            context = {"workspace_path": str(workspace), "previous_results": [{
+                "node_id": "prepare", "status": "completed", "connector_receipt": {
+                    "exit_code": 0, "output": json.dumps({"head": branch, "integration_base": base}),
+                },
+            }]}
+
+            def read_baseline(_args, git_runtime, _arch, _output, _workspace,
+                              pinned_base, _before, _candidate, **_options):
+                checkout = Path.cwd()
+                baseline = private / "baseline"
+                git_runtime.git(checkout, "worktree", "add", "--quiet", "--detach", str(baseline), pinned_base)
+                self.assertEqual((baseline / "new-main.txt").read_text(), "new main")
+                self.assertFalse((baseline / "feature.txt").exists())
+                self.assertEqual((checkout / "feature.txt").read_text(), "verified feature")
+                return "reviewed both trees"
+
+            with patch("asset_snapshot.tree_digest", return_value="fixture"), \
+                 patch("asset_snapshot.verify_arch_parsers"), \
+                 patch("sys.stdin", io.StringIO(json.dumps(context))), \
+                 patch("architecture_review.run_archcheck", side_effect=read_baseline):
+                args = SimpleNamespace(arch_tool_root=tool, arch_digest="fixture")
+                self.assertEqual(architecture_review.review(args, runtime, workspace, private), "reviewed both trees")
+            self.assertEqual(runtime.git(workspace, "rev-parse", "HEAD").decode().strip(), branch)
+            self.assertEqual(runtime.git(workspace, "rev-parse", "MERGE_HEAD").decode().strip(), base)
 
     def test_review_uses_completed_platform_receipt_not_agent_result(self):
         row = {

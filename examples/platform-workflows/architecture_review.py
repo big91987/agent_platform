@@ -351,8 +351,10 @@ def review(args, candidate_git, workspace, private):
     checkout = private / "candidate"
     checkout.mkdir()
     candidate_git.git(checkout, "init", "--quiet")
+    # With a pending merge, the prepared main commit may be outside the
+    # candidate's ancestry. Fetch both pinned commits from the task checkout.
     candidate_git.git(
-        checkout, "fetch", "--quiet", "--no-tags", "--", workspace.as_uri(), candidate
+        checkout, "fetch", "--quiet", "--no-tags", "--", workspace.as_uri(), candidate, base
     )
     candidate_git.git(checkout, "checkout", "--quiet", "--detach", candidate)
     # The checkout can already track old runtime files, including links.
