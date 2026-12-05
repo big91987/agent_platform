@@ -144,18 +144,45 @@ def prepared_runtime(anchor, packages):
     raise ValueError("Project browser dependencies changed. Provision the environment for the new package lock.")
 
 
+def record_workspace_installation(record, runtime):
+    if record is None:
+        return
+    # npm ci replaces node_modules, including the per-copy version marker.
+    # Keep the ownership record in the task's Git directory across that rebuild.
+    with tempfile.TemporaryDirectory(prefix=".browser-runtime-", dir=record.parent) as directory:
+        staging = Path(directory) / record.name
+        staging.write_text(runtime.name)
+        staging.replace(record)
+
+
 def prepare_workspace(workspace, anchor):
     runtime = prepared_runtime(anchor, project_packages(workspace))
     check_runtime(runtime)
     target = workspace / "node_modules"
+    marker = target / ".agent-platform-browser-runtime"
+    git_dir = workspace / ".git"
+    record = git_dir / marker.name if git_dir.is_dir() and not git_dir.is_symlink() else None
     exists = os.path.lexists(target)
     if exists:
-        marker = target / ".agent-platform-browser-runtime"
-        if target.is_symlink() or not target.is_dir() or marker.is_symlink() or not marker.is_file():
+        if target.is_symlink() or not target.is_dir() or marker.is_symlink():
             raise ValueError("Workspace already has a different browser dependency installation.")
-        installed = marker.read_text()
-        if installed == runtime.name:
-            return runtime
+        if marker.is_file():
+            installed = marker.read_text()
+            if installed == runtime.name:
+                record_workspace_installation(record, runtime)
+                return runtime
+        else:
+            npm_lock = target / ".package-lock.json"
+            if (os.path.lexists(marker) or record is None or record.is_symlink()
+                    or not record.is_file() or npm_lock.is_symlink() or not npm_lock.is_file()):
+                raise ValueError("Workspace already has a different browser dependency installation.")
+            tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "node_modules"],
+                                              cwd=workspace, timeout=15)
+            ignored = subprocess.run(["git", "check-ignore", "--quiet", "--", "node_modules"],
+                                     cwd=workspace, timeout=15)
+            if tracked or ignored.returncode != 0:
+                raise ValueError("Workspace already has a different browser dependency installation.")
+            installed = record.read_text()
         previous = runtime_by_version(anchor, installed)
         if not previous.is_dir() or previous.is_symlink():
             raise ValueError("Workspace already has a different browser dependency installation.")
@@ -164,7 +191,7 @@ def prepare_workspace(workspace, anchor):
         backup = Path(directory) / "previous"
         staging = Path(directory) / "node_modules"
         shutil.copytree(runtime / "node_modules", staging, symlinks=True)
-        (staging / ".agent-platform-browser-runtime").write_text(runtime.name)
+        (staging / marker.name).write_text(runtime.name)
         if exists:
             target.rename(backup)
         try:
@@ -173,4 +200,5 @@ def prepare_workspace(workspace, anchor):
             if exists:
                 backup.rename(target)
             raise
+    record_workspace_installation(record, runtime)
     return runtime

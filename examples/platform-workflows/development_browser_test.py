@@ -80,6 +80,59 @@ class BrowserRuntimeTest(unittest.TestCase):
                 prepare_workspace(workspace, anchor)
             self.assertEqual(package.read_text(), "next")
 
+    def test_task_preparation_restores_managed_dependencies_after_npm_ci(self):
+        from browser_runtime import prepare_workspace, runtime_version, project_packages
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            workspace, runtimes = root / "task", root / "installed"
+            workspace.mkdir()
+            subprocess.run(["git", "init", "--quiet", str(workspace)], check=True)
+            (workspace / ".gitignore").write_text("node_modules/\n")
+            (workspace / "package.json").write_text("{}")
+
+            def register(lock):
+                (workspace / "package-lock.json").write_text(lock)
+                packages = project_packages(workspace)
+                runtime = runtimes / runtime_version(packages)
+                cli = runtime / "node_modules/playwright/cli.js"
+                cli.parent.mkdir(parents=True)
+                cli.write_text(lock)
+                browser = root / "cache"
+                (browser / "chromium_headless_shell-test").mkdir(parents=True, exist_ok=True)
+                (runtime / "browsers-path").write_text(str(browser))
+                for name, contents in packages.items():
+                    (runtime / name).write_bytes(contents)
+                return runtime
+
+            original = register("first")
+            modules = workspace / "node_modules"
+            modules.mkdir()
+            npm_lock = modules / ".package-lock.json"
+            npm_lock.write_text("{}")
+            with self.assertRaisesRegex(ValueError, "different browser dependency installation"):
+                prepare_workspace(workspace, original)
+            self.assertTrue(npm_lock.is_file())
+            npm_lock.unlink()
+            modules.rmdir()
+            self.assertEqual(prepare_workspace(workspace, original), original)
+
+            (modules / ".agent-platform-browser-runtime").unlink()
+            npm_lock.write_text("{}")
+            updated = register("next")
+            tracked = modules / "tracked.js"
+            tracked.write_text("project file")
+            subprocess.run(["git", "add", "--force", "node_modules/tracked.js"], cwd=workspace, check=True)
+            with self.assertRaisesRegex(ValueError, "different browser dependency installation"):
+                prepare_workspace(workspace, original)
+            self.assertEqual(tracked.read_text(), "project file")
+            subprocess.run(["git", "rm", "--cached", "--force", "node_modules/tracked.js"],
+                           cwd=workspace, stdout=subprocess.DEVNULL, check=True)
+            tracked.unlink()
+            self.assertEqual(prepare_workspace(workspace, original), updated)
+            self.assertEqual((modules / "playwright/cli.js").read_text(), "next")
+            self.assertEqual((original / "node_modules/playwright/cli.js").read_text(), "first")
+
     def test_upgrade_repairs_evicted_browser_using_recorded_cache(self):
         from browser_runtime import provision_runtime
 
