@@ -52,6 +52,17 @@ class VerificationCommandTest(unittest.TestCase):
         result = subprocess.run(command, text=True, capture_output=True, check=True)
         self.assertEqual(result.stdout.strip(), literal)
 
+    def test_browser_descriptions_cannot_override_execution_configuration(self):
+        for entry in (
+            {"description": "test", "command": ["--not-a-program"]},
+            {"description": " ", "command": ["true"]},
+            {"description": "a\nb", "command": ["true"]},
+            {"description": "test", "command": ["true"], "env": {}},
+            {"description": "test"},
+        ):
+            with self.subTest(entry=entry), self.assertRaises(ValueError):
+                install.browser_commands(json.dumps({"default": entry}))
+
     def test_invalid_command_cannot_become_env_options(self):
         for value in (
             "[]",

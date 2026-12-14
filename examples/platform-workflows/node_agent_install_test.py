@@ -581,6 +581,20 @@ class NodeAgentInstallTest(unittest.TestCase):
         self.run_install(*profile, "--upgrade")
         self.assertEqual(first, self.api.objects["workflows"][0])
 
+        scope = {"default": ["make", "browser"], "page": {
+            "command": ["make", "private-runner-arg"], "description": "只验证受影响的页面",
+        }}
+        self.run_install(*profile, "--upgrade", "--development-browser-command-json", json.dumps(scope))
+        after = copy.deepcopy(self.api.objects["workflows"][0])
+        for node in after["nodes"]:
+            if node["id"] in {"development", "qa"}:
+                self.assertIn(scope["page"]["description"], node["agent"]["instructions"])
+                self.assertNotIn("private-runner-arg", node["agent"]["instructions"])
+        self.run_install(*profile, "--upgrade")
+        self.assertEqual(self.api.objects["workflows"][0], after)
+        self.assertEqual(json.loads(self.manifest.read_text())["development_environment"]["browser"], scope)
+
+
     def test_claude_profile_keeps_roles_and_needs_no_trellis_or_browser(self):
         role = self.root / "skills/batch-grill-me"
         role.mkdir()

@@ -71,7 +71,22 @@ def browser_commands(value):
         not re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", scope) for scope in commands
     ):
         raise ValueError("Browser commands must include a default scope")
-    return {scope: verification_command(json.dumps(command)) for scope, command in commands.items()}
+    for entry in commands.values():
+        if isinstance(entry, dict):
+            text = entry.get("description")
+            if (set(entry) != {"command", "description"} or not isinstance(text, str)
+                    or not text.strip() or len(text) > 160 or not text.isprintable()):
+                raise ValueError("A described browser scope needs a command and a short, single-line description")
+            entry = entry["command"]
+        verification_command(json.dumps(entry))
+    return commands
+
+
+def browser_scope_guide(commands):
+    return " / ".join(
+        f"{name}（{entry['description']}）" if isinstance(entry, dict) else name
+        for name, entry in commands.items()
+    )
 
 
 def repository_command(role, repository, base, test_command):
@@ -400,7 +415,7 @@ def main():
         "--browser-recheck-command-json",
         help=argparse.SUPPRESS,
     )
-    parser.add_argument("--development-browser-command-json", help="Fixed browser checks available inside the Claude development node")
+    parser.add_argument("--development-browser-command-json", help="Fixed browser checks for development and QA, with optional per-scope descriptions")
     parser.add_argument("--project-browser-source", type=Path,
                         help="Provision locked npm packages and Chromium from this trusted project checkout at install time")
     parser.add_argument("--development-setup-command-json", help="Prepare the project development workspace before Agents start")
@@ -713,7 +728,7 @@ def main():
     development_environment = installation.data.get("development_environment", {})
     browser_command = (
         browser_commands(args.development_browser_command_json)
-        if args.development_browser_command_json else development_environment.get("browser")
+        if args.development_browser_command_json is not None else development_environment.get("browser")
     )
     setup_command = (
         verification_command(args.development_setup_command_json)
@@ -888,7 +903,7 @@ def main():
             }]
             node["agent"]["instructions"] += (
                 "\n\n工作区已准备项目浏览器依赖。需要验证网页时，直接调用「项目浏览器测试」的 run，"
-                f"可选 scope 为 {', '.join(browser_command)}。依据项目测试说明选择覆盖本次操作的最小范围并显式传入 scope。"
+                f"可选 scope 为 {browser_scope_guide(browser_command)}。显式选择能验证本次操作的最小范围。"
                 "确认返回的范围、退出码和断言。若项目检查产出截图，用原生 Read 打开任务工作区里的 PNG 并检查页面。"
                 "研发验证和独立 QA 各自保留本次证据。"
             )

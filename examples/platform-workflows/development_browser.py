@@ -54,9 +54,9 @@ def main():
     parser.add_argument("--timeout", type=int, required=True)
     parser.add_argument("--browser-runtime", type=Path)
     args = parser.parse_args()
-    commands = json.loads(args.command_json)
-    if not isinstance(commands, dict) or "default" not in commands:
-        parser.error("Expected the administrator-configured browser commands")
+    from install import browser_commands, browser_scope_guide
+
+    commands = browser_commands(args.command_json)
 
     def stop(signum, _):
         raise SystemExit(128 + signum)
@@ -84,7 +84,10 @@ def main():
                     "failed check or a gap in targeted coverage."
                 ),
                 "inputSchema": {"type": "object", "additionalProperties": False,
-                                "properties": {"scope": {"type": "string", "enum": list(commands)}}},
+                                "properties": {"scope": {
+                                    "type": "string", "enum": list(commands),
+                                    "description": browser_scope_guide(commands),
+                                }}},
             }]}
         elif method == "tools/call" and params.get("name") == "run":
             arguments = params.get("arguments", {})
@@ -94,7 +97,9 @@ def main():
             else:
                 started = time.monotonic_ns()
                 try:
-                    result = run_browser(args.workspace_root, commands[scope], args.timeout, args.browser_runtime)
+                    entry = commands[scope]
+                    command = entry["command"] if isinstance(entry, dict) else entry
+                    result = run_browser(args.workspace_root, command, args.timeout, args.browser_runtime)
                     code = result["exit_code"]
                 except subprocess.TimeoutExpired:
                     result, code = {"error": "Browser checks timed out"}, 1

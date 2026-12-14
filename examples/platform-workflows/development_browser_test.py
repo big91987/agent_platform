@@ -10,6 +10,36 @@ from unittest.mock import patch
 
 
 class DevelopmentBrowserTest(unittest.TestCase):
+    def test_described_scopes_explain_coverage_without_exposing_commands(self):
+        from install import browser_commands
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            configured = browser_commands(json.dumps({
+                "default": [sys.executable, "-c", "raise SystemExit(4)"],
+                "page": {"description": "当前页的交互与截图", "command": [
+                    sys.executable, "-c", "print('page checked')", "private-build-arg",
+                ]},
+            }))
+            calls = [
+                {"id": 1, "method": "tools/list"},
+                {"id": 2, "method": "tools/call", "params": {
+                    "name": "run", "arguments": {"scope": "page"},
+                }},
+                {"id": 3, "method": "tools/call", "params": {"name": "run", "arguments": {}}},
+            ]
+            stdout = subprocess.check_output([
+                sys.executable, str(Path(__file__).with_name("development_browser.py")),
+                "--workspace-root", str(root), "--command-json", json.dumps(configured),
+                "--timeout", "2",
+            ], cwd=root, input="\n".join(json.dumps(call) for call in calls), text=True)
+            listing, result, fallback = [json.loads(row)["result"] for row in stdout.splitlines()]
+            scope = listing["tools"][0]["inputSchema"]["properties"]["scope"]
+            self.assertIn("当前页的交互与截图", scope["description"])
+            self.assertNotIn("private-build-arg", json.dumps(listing))
+            self.assertEqual(json.loads(result["content"][0]["text"])["output_tail"], "page checked\n")
+            self.assertEqual(json.loads(fallback["content"][0]["text"])["exit_code"], 4)
+
     def test_only_configured_scope_runs_and_child_excludes_model_credentials(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
