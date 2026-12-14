@@ -305,6 +305,7 @@ def prepare_trellis(workspace, executable, version):
 
 
 def check_publish_files(workspace, exclude_runtime=False):
+    root = workspace.resolve()
     # Inspect what git add --all would include, including currently staged files.
     if exclude_runtime:
         from architecture_review import load_candidate_runtime
@@ -318,7 +319,7 @@ def check_publish_files(workspace, exclude_runtime=False):
         file = workspace / name
         if not file.exists():
             continue
-        if not file.resolve().is_relative_to(workspace.resolve()):
+        if not file.resolve().is_relative_to(root):
             raise ValueError("Refusing workspace-external symlink: " + name)
         if file.is_dir():
             raise ValueError(
@@ -329,10 +330,16 @@ def check_publish_files(workspace, exclude_runtime=False):
         check_publish_blob(name, file.read_bytes())
 
 
+# Separate literal prefixes let the regex engine skip unrelated bytes in
+# large attachments. Every pattern still scans the entire blob, including PNGs.
+_PRIVATE_PATTERNS = (
+    re.compile(rb"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
+    re.compile(rb"gh[pousr]_[A-Za-z0-9]{30,}"),
+    re.compile(rb"github_pat_[A-Za-z0-9_]{30,}"),
+)
+
+
 def check_publish_blob(name, raw):
-    private = re.compile(
-        rb"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})"
-    )
     if Path(name).name in (
         ".env",
         "auth.json",
@@ -355,7 +362,7 @@ def check_publish_blob(name, raw):
         raise ValueError(
             "Artifact exceeds this example's 5 MiB publication limit: " + name
         )
-    if private.search(raw):
+    if any(pattern.search(raw) for pattern in _PRIVATE_PATTERNS):
         raise ValueError("Potential private credential in " + name)
 
 

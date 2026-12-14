@@ -627,6 +627,19 @@ class RepositoryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "QA handoff"):
             repo.publish(self.workspace, self.run, True)
 
+    def test_private_markers_in_binary_attachments_are_rejected(self):
+        data = b"\x89PNG\x00" + b"\xff" * 300000
+        repo.check_publish_blob("check.png", data)
+        for marker in (
+            b"-----BEGIN " + b"EC PRIVATE KEY-----",
+            b"gh" + b"s_" + b"0" * 30,
+            b"github_" + b"pat_" + b"_" * 30,
+        ):
+            with self.subTest(kind=marker[:3]), self.assertRaisesRegex(
+                ValueError, "Potential private credential"
+            ):
+                repo.check_publish_blob("check.png", data + marker)
+
     def test_dirty_initial_workspace_and_secret_are_rejected(self):
         (self.workspace / "leftover.txt").write_text("preserve me")
         with self.assertRaises(ValueError):
