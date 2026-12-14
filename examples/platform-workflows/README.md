@@ -495,6 +495,8 @@ Agent 的 `turn_timeout_seconds` 限制单轮实际执行；从领取消息开�
 
 转发 Issue 的 Actions 作业只需读取工作流目录和仓库内的 SDK 与适配器。标准入口用稀疏检出排除业务目录和历史交付附件。任务工作区仍由 SDK 单独准备完整检出。已有仓库用同一 Runner 标签执行 `install_github_entry.py --upgrade --template claude`，已有增量入口保留 `--incremental-only`。验收时分别查看 Actions 检出时间、SDK 转发时间与 Run 的准备分支耗时。
 
+Claude 入口在添加 `harness-claude` 标签时接单。使用表单创建已带标签的 Issue 时，GitHub 会发出[创建和添加标签两个事件](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#using-activity-types)。只订阅添加标签即可同时支持表单提交和后补标签，也避免其他标签占用 Runner。保留 Issue 评论接续、手动恢复、仓库和所有者校验及按原 Issue 去重。升级前已排队的创建事件仍能被原适配器解析。
+
 Claude 研发 Issue 表单的「交付确认」可选「人工确认」（默认）或「自动继续」。自动继续在固定回归、架构审查和独立 QA 通过后跳过人工确认，进入交付说明、源码核验和草稿 PR。选择由入站校验并保存至 Run，编辑 Issue 不会改变已启动的 Run。普通 Issue 省略该项时仍等待人工确认。
 
 升级时先部署支持审批节点 `skip_approval` 的平台二进制，再使用同一工作流清单 `install.py --upgrade`。项目侧从同一导出版本评审升级 `github_entry.py`，用 `install_github_entry.py --upgrade --template claude` 更新表单。保留当前 Runner 和增量选测参数，冻结的旧 Run 沿原定义执行。

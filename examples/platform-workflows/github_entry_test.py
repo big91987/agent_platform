@@ -210,6 +210,32 @@ class EventInputTest(unittest.TestCase):
     def test_open_issue_is_the_entry_not_a_new_issue(self):
         self.assertEqual(event_input(self.config, self.env, self.event), (7, 0))
 
+    def test_claude_form_dispatches_once_and_late_label_still_works(self):
+        from install_github_entry import render_workflow
+
+        # GitHub emits opened plus labeled for each label on a new Issue.
+        template = render_workflow("claude", "he-intake").decode()
+        types = template.split("  issues:", 1)[1].split("types: [", 1)[1].split("]", 1)[0]
+        enabled = {name.strip() for name in types.split(",")}
+        label = {"name": "harness-claude"}
+        config = dict(self.config, issue_label=label["name"])
+        issue = dict(self.event["issue"], labels=[label])
+        opened = dict(self.event, issue=issue)
+        labeled = dict(opened, action="labeled", label=label)
+
+        def submissions(*events):
+            return [
+                request for event in events
+                if event["action"] in enabled
+                and (request := event_input(config, self.env, event)) is not None
+            ]
+
+        self.assertEqual(submissions(opened, labeled), [(7, 0)])
+        self.assertEqual(submissions(self.event, labeled), [(7, 0)])
+        self.assertEqual(submissions(dict(labeled, label={"name": "triaged"})), [])
+        # A queued workflow from the previous installation can still be read.
+        self.assertEqual(event_input(config, self.env, opened), (7, 0))
+
     def test_platform_created_issue_is_not_a_second_development_request(self):
         self.event["issue"]["body"] = (
             "验收任务\n<!-- agent-platform:" + "a" * 32 + ":1 -->"
