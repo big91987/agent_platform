@@ -42,7 +42,7 @@ class CheckoutTransportTest(unittest.TestCase):
 
     def test_actions_environment_keys_are_unique_ignoring_case(self):
         # GitHub rejects case-only duplicate env keys before a job can start.
-        for template in ("sandbox-entry.yml", "github-entry.yml"):
+        for template in ("sandbox-entry.yml", "github-entry.yml", "claude-entry.yml"):
             with self.subTest(template=template):
                 keys = None
                 for line in Path(__file__).with_name(template).read_text().splitlines():
@@ -56,7 +56,7 @@ class CheckoutTransportTest(unittest.TestCase):
                         keys = None
 
     def test_proxy_reaches_checkout_without_exporting_private_config(self):
-        for template in ("sandbox-entry.yml", "github-entry.yml"):
+        for template in ("sandbox-entry.yml", "github-entry.yml", "claude-entry.yml"):
             with self.subTest(template=template):
                 proxy = "http://proxy.example:7890"
                 result, environment = self.run_step(
