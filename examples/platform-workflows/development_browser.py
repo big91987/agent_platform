@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 
@@ -81,19 +82,20 @@ def main():
                                 "properties": {"scope": {"type": "string", "enum": list(commands)}}},
             }]}
         elif method == "tools/call" and params.get("name") == "run":
-            arguments = params.get("arguments") or {}
-            try:
-                if not isinstance(arguments, dict) or set(arguments) - {"scope"}:
-                    raise ValueError("Use one configured browser test scope")
-                scope = arguments.get("scope", "default")
-                if not isinstance(scope, str) or scope not in commands:
-                    raise ValueError("Use one configured browser test scope")
-                result = run_browser(args.workspace_root, commands[scope], args.timeout, args.browser_runtime)
-                code = result["exit_code"]
-            except subprocess.TimeoutExpired:
-                result, code = {"error": "Browser checks timed out"}, 1
-            except (OSError, ValueError) as exc:
-                result, code = {"error": str(exc)}, 1
+            arguments = params.get("arguments", {})
+            scope = arguments.get("scope", "default") if isinstance(arguments, dict) else None
+            if (not isinstance(scope, str) or scope not in commands or set(arguments) - {"scope"}):
+                result, code = {"error": "Use one configured browser test scope"}, 1
+            else:
+                started = time.monotonic_ns()
+                try:
+                    result = run_browser(args.workspace_root, commands[scope], args.timeout, args.browser_runtime)
+                    code = result["exit_code"]
+                except subprocess.TimeoutExpired:
+                    result, code = {"error": "Browser checks timed out"}, 1
+                except (OSError, ValueError) as exc:
+                    result, code = {"error": str(exc)}, 1
+                result.update(scope=scope, elapsed_ms=(time.monotonic_ns() - started) // 1_000_000)
             result = {"content": [{"type": "text", "text": json.dumps(result)}], "isError": code != 0}
         else:
             error = {"code": -32601, "message": "Unsupported tool method or input"}

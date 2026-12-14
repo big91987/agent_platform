@@ -888,7 +888,8 @@ def main():
             }]
             node["agent"]["instructions"] += (
                 "\n\n工作区已准备项目浏览器依赖。需要验证网页时，直接调用「项目浏览器测试」的 run，"
-                "自行选择配置的测试范围，查看本会话的结果。若项目检查产出截图，用原生 Read 打开任务工作区里的 PNG 并检查页面。"
+                f"可选 scope 为 {', '.join(browser_command)}。依据项目测试说明选择覆盖本次操作的最小范围并显式传入 scope。"
+                "确认返回的范围、退出码和断言。若项目检查产出截图，用原生 Read 打开任务工作区里的 PNG 并检查页面。"
                 "研发验证和独立 QA 各自保留本次证据。"
             )
         if browser and role in ("design", "development", "qa"):
