@@ -77,7 +77,12 @@ def main():
             result = {}
         elif method == "tools/list":
             result = {"tools": [{
-                "name": "run", "description": "Run this task workspace's browser checks. Select a configured scope to reproduce a specific failure.",
+                "name": "run",
+                "description": (
+                    "Run the smallest configured project journey that checks the current acceptance criteria. "
+                    "Leave shared suites to the fixed regression step. Use a broader scope only for a specific "
+                    "failed check or a gap in targeted coverage."
+                ),
                 "inputSchema": {"type": "object", "additionalProperties": False,
                                 "properties": {"scope": {"type": "string", "enum": list(commands)}}},
             }]}
