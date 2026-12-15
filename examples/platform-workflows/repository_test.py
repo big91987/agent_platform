@@ -56,7 +56,11 @@ class RepositoryTest(unittest.TestCase):
             file.truncate(5 * 1024 * 1024 + 1)
         output.chmod(0o755)
         marker = self.root / "test-ran"
-        command = [sys.executable, "-c", f"from pathlib import Path; Path({str(marker)!r}).touch()"]
+        command = [
+            sys.executable,
+            "-c",
+            f"from pathlib import Path; Path({str(marker)!r}).touch()",
+        ]
         with self.assertRaisesRegex(ValueError, "publication limit: temporary-build"):
             repo.run_tests(self.workspace, self.run, command, reviewed_source=True)
         self.assertFalse(marker.exists())
@@ -65,22 +69,41 @@ class RepositoryTest(unittest.TestCase):
         ignored.mkdir()
         (self.workspace / ".gitignore").write_text("/test-results/\n")
         output.rename(ignored / output.name)
-        self.assertEqual(repo.run_tests(self.workspace, self.run, command, reviewed_source=True), 0)
+        self.assertEqual(
+            repo.run_tests(self.workspace, self.run, command, reviewed_source=True), 0
+        )
         self.assertTrue(marker.is_file())
 
     def qa_handoff(self, names):
         self.run["previous_results"] = [
-            {"node_id": "code_review", "status": "completed", "connector_receipt": {
-                "exit_code": 0, "output": json.dumps({"candidate": repo.git(self.workspace, "rev-parse", "HEAD"),
-                    "exit_code": 0, "source_unchanged": True}),
-            }},
-            {"node_id": "qa", "status": "completed", "result": {"route": "next", "artifacts": names}},
+            {
+                "node_id": "code_review",
+                "status": "completed",
+                "connector_receipt": {
+                    "exit_code": 0,
+                    "output": json.dumps(
+                        {
+                            "candidate": repo.git(self.workspace, "rev-parse", "HEAD"),
+                            "exit_code": 0,
+                            "source_unchanged": True,
+                        }
+                    ),
+                },
+            },
+            {
+                "node_id": "qa",
+                "status": "completed",
+                "result": {"route": "next", "artifacts": names},
+            },
         ]
 
     def check_qa(self, operation="check-qa"):
         return subprocess.run(
-            [sys.executable, repo.__file__, operation], cwd=self.workspace,
-            input=json.dumps(self.run), text=True, capture_output=True,
+            [sys.executable, repo.__file__, operation],
+            cwd=self.workspace,
+            input=json.dumps(self.run),
+            text=True,
+            capture_output=True,
         )
 
     def test_qa_packages_a_new_script_copy_as_data_and_rechecks_it(self):
@@ -101,7 +124,9 @@ class RepositoryTest(unittest.TestCase):
         self.assertIn(name, first.stdout)
         self.assertEqual(f.read_bytes(), data)
         self.assertEqual(f.stat().st_mode & 0o777, 0o640)
-        self.assertEqual(repo.git(self.workspace, "diff", "--cached", "--name-only"), "")
+        self.assertEqual(
+            repo.git(self.workspace, "diff", "--cached", "--name-only"), ""
+        )
         second = self.check_qa()
         self.assertEqual(second.returncode, 0)
         self.assertNotIn(name, second.stdout)
@@ -169,10 +194,15 @@ class RepositoryTest(unittest.TestCase):
 
     def test_fixed_tests_reuse_only_same_input_after_a_complete_pass(self):
         record = self.root / "checks"
-        command = [sys.executable, "-c", (
-            "from pathlib import Path; path = Path(" + repr(str(record)) +
-            "); path.write_text((path.read_text() if path.exists() else '') + 'x')"
-        )]
+        command = [
+            sys.executable,
+            "-c",
+            (
+                "from pathlib import Path; path = Path("
+                + repr(str(record))
+                + "); path.write_text((path.read_text() if path.exists() else '') + 'x')"
+            ),
+        ]
         docs = self.workspace / repo.task_docs(self.run)
         docs.mkdir(parents=True)
         note = docs / "implementation.md"
@@ -182,23 +212,37 @@ class RepositoryTest(unittest.TestCase):
         def verify():
             stream = io.StringIO()
             with contextlib.redirect_stdout(stream):
-                code = repo.run_tests(self.workspace, self.run, command, reuse_pass=True)
+                code = repo.run_tests(
+                    self.workspace, self.run, command, reuse_pass=True
+                )
             self.assertEqual(code, 0)
             return stream.getvalue()
 
         self.assertIn("reuse_pass", repo.run_tests.__kwdefaults__ or {})
         output = verify()
-        self.run["previous_results"] = [{
-            "seq": 3, "node_id": "tests", "status": "completed",
-            "result": {"route": "next"},
-            "connector_receipt": {"kind": "command", "exit_code": 0,
-                                  "log": {"truncated": False}, "output": output},
-        }]
+        self.run["previous_results"] = [
+            {
+                "seq": 3,
+                "node_id": "tests",
+                "status": "completed",
+                "result": {"route": "next"},
+                "connector_receipt": {
+                    "kind": "command",
+                    "exit_code": 0,
+                    "log": {"truncated": False},
+                    "output": output,
+                },
+            }
+        ]
         note.write_text("Updated report")
         self.assertEqual(json.loads(verify().splitlines()[0])["original_seq"], 3)
         self.assertEqual(record.read_text(), "x")
         (docs / "development").mkdir()
-        for path in ("development.md", "development-note.md", "development/implementation.md"):
+        for path in (
+            "development.md",
+            "development-note.md",
+            "development/implementation.md",
+        ):
             with self.subTest(note=path):
                 updated_note = docs / path
                 note.rename(updated_note)
@@ -220,19 +264,35 @@ class RepositoryTest(unittest.TestCase):
 
     def test_fixed_test_reuse_verifies_original_and_latest_result(self):
         marker = self.root / "command"
-        command = [sys.executable, "-c", f"from pathlib import Path; Path({str(marker)!r}).touch()"]
+        command = [
+            sys.executable,
+            "-c",
+            f"from pathlib import Path; Path({str(marker)!r}).touch()",
+        ]
 
         def verify(*previous):
             self.run["previous_results"] = list(previous)
             marker.unlink(missing_ok=True)
             with contextlib.redirect_stdout(io.StringIO()) as stream:
-                self.assertEqual(repo.run_tests(self.workspace, self.run, command, reuse_pass=True), 0)
+                self.assertEqual(
+                    repo.run_tests(self.workspace, self.run, command, reuse_pass=True),
+                    0,
+                )
             output = stream.getvalue()
             header = json.loads(output.splitlines()[0])
             self.assertEqual(marker.exists(), header["mode"] == "executed")
-            return {"seq": len(previous) + 1, "node_id": "tests", "status": "completed",
-                    "result": {"route": "next"}, "connector_receipt": {"kind": "command",
-                    "exit_code": 0, "log": {"truncated": False}, "output": output}}
+            return {
+                "seq": len(previous) + 1,
+                "node_id": "tests",
+                "status": "completed",
+                "result": {"route": "next"},
+                "connector_receipt": {
+                    "kind": "command",
+                    "exit_code": 0,
+                    "log": {"truncated": False},
+                    "output": output,
+                },
+            }
 
         first = verify()
         lines = first["connector_receipt"]["output"].splitlines()
@@ -248,7 +308,9 @@ class RepositoryTest(unittest.TestCase):
         self.assertFalse(marker.exists())
         again = verify(first, reused)
         self.assertFalse(marker.exists())
-        self.assertEqual(json.loads(again["connector_receipt"]["output"])["original_seq"], 1)
+        self.assertEqual(
+            json.loads(again["connector_receipt"]["output"])["original_seq"], 1
+        )
         # A reuse pointer is not evidence when the actual command receipt is unavailable.
         verify(reused)
         self.assertTrue(marker.exists())
@@ -256,8 +318,17 @@ class RepositoryTest(unittest.TestCase):
         self.assertTrue(marker.exists())
         verify(first, dict(reused, result={"route": "failed"}))
         self.assertTrue(marker.exists())
-        for partial in ({"exit_code": False}, {"log": "missing"}, {"log": {"truncated": True}}):
-            verify(dict(first, connector_receipt={**first["connector_receipt"], **partial}), reused)
+        for partial in (
+            {"exit_code": False},
+            {"log": "missing"},
+            {"log": {"truncated": True}},
+        ):
+            verify(
+                dict(
+                    first, connector_receipt={**first["connector_receipt"], **partial}
+                ),
+                reused,
+            )
             self.assertTrue(marker.exists())
         for bad in ("[]", "null", "{}"):
             broken = dict(reused["connector_receipt"], output=bad)
@@ -267,39 +338,74 @@ class RepositoryTest(unittest.TestCase):
     def test_failed_fixed_command_reports_execution_without_a_success_recheck(self):
         stream = io.StringIO()
         with contextlib.redirect_stdout(stream):
-            code = repo.run_tests(self.workspace, self.run, [sys.executable, "-c", "raise SystemExit(7)"],
-                                  reuse_pass=True)
+            code = repo.run_tests(
+                self.workspace,
+                self.run,
+                [sys.executable, "-c", "raise SystemExit(7)"],
+                reuse_pass=True,
+            )
         self.assertEqual(code, 7)
         timing = json.loads(stream.getvalue().splitlines()[-1])["fixed_test_timing"]
         self.assertGreaterEqual(timing["command_ms"], 0)
         self.assertNotIn("recheck_ms", timing)
 
     def test_fixed_tests_still_recheck_inputs_after_the_command(self):
-        command = [sys.executable, "-c", 'from pathlib import Path; Path("README.md").write_text("mutated")']
-        with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, "inputs changed"):
+        command = [
+            sys.executable,
+            "-c",
+            'from pathlib import Path; Path("README.md").write_text("mutated")',
+        ]
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaisesRegex(ValueError, "inputs changed"),
+        ):
             repo.run_tests(self.workspace, self.run, command, reuse_pass=True)
 
     def test_visual_handoff_is_checked_before_running_fixed_tests(self):
-        self.run["previous_results"] = [{
-            "node_id": "development", "status": "completed", "result": {
-                "route": "next", "params": {"visual_evidence": "before_after",
-                    "before": ["before.png"], "after": ["paired.png", "supplement.png"]},
-            },
-        }]
+        self.run["previous_results"] = [
+            {
+                "node_id": "development",
+                "status": "completed",
+                "result": {
+                    "route": "next",
+                    "params": {
+                        "visual_evidence": "before_after",
+                        "before": ["before.png"],
+                        "after": ["paired.png", "supplement.png"],
+                    },
+                },
+            }
+        ]
         marker = self.root / "fixed-test"
-        command = [sys.executable, "-c", f"from pathlib import Path; Path({str(marker)!r}).touch()"]
+        command = [
+            sys.executable,
+            "-c",
+            f"from pathlib import Path; Path({str(marker)!r}).touch()",
+        ]
         with self.assertRaisesRegex(ValueError, "paired before and after screenshots"):
             repo.run_tests(self.workspace, self.run, command, reviewed_source=True)
         self.assertFalse(marker.exists())
 
     def test_fixed_test_reuse_after_only_reviewed_release_attachments(self):
         marker = self.root / "fixed-test"
-        command = [sys.executable, "-c", f"from pathlib import Path; Path({str(marker)!r}).touch()"]
+        command = [
+            sys.executable,
+            "-c",
+            f"from pathlib import Path; Path({str(marker)!r}).touch()",
+        ]
 
         def verify():
             with contextlib.redirect_stdout(io.StringIO()) as stream:
-                self.assertEqual(repo.run_tests(self.workspace, self.run, command,
-                                                reuse_pass=True, reviewed_source=True), 0)
+                self.assertEqual(
+                    repo.run_tests(
+                        self.workspace,
+                        self.run,
+                        command,
+                        reuse_pass=True,
+                        reviewed_source=True,
+                    ),
+                    0,
+                )
             return json.loads(stream.getvalue().splitlines()[0])
 
         first = verify()
@@ -311,15 +417,42 @@ class RepositoryTest(unittest.TestCase):
         (self.workspace / qa).write_text("Accepted on this version")
         (self.workspace / docs / "pr.md").write_text("Delivery summary")
         self.run["previous_results"] = [
-            {"seq": 2, "node_id": "tests", "status": "completed", "result": {"route": "next"},
-             "connector_receipt": {"kind": "command", "exit_code": 0, "log": {"truncated": False},
-                                   "output": json.dumps(first)}},
-            {"seq": 3, "node_id": "code_review", "status": "completed", "result": {"route": "next"},
-             "connector_receipt": {"kind": "command", "exit_code": 0, "log": {"truncated": False},
-                                   "output": json.dumps({"candidate": candidate, "source_unchanged": True,
-                                                         "exit_code": 0})}},
-            {"seq": 4, "node_id": "qa", "status": "completed",
-             "result": {"route": "next", "artifacts": [qa.as_posix()]}},
+            {
+                "seq": 2,
+                "node_id": "tests",
+                "status": "completed",
+                "result": {"route": "next"},
+                "connector_receipt": {
+                    "kind": "command",
+                    "exit_code": 0,
+                    "log": {"truncated": False},
+                    "output": json.dumps(first),
+                },
+            },
+            {
+                "seq": 3,
+                "node_id": "code_review",
+                "status": "completed",
+                "result": {"route": "next"},
+                "connector_receipt": {
+                    "kind": "command",
+                    "exit_code": 0,
+                    "log": {"truncated": False},
+                    "output": json.dumps(
+                        {
+                            "candidate": candidate,
+                            "source_unchanged": True,
+                            "exit_code": 0,
+                        }
+                    ),
+                },
+            },
+            {
+                "seq": 4,
+                "node_id": "qa",
+                "status": "completed",
+                "result": {"route": "next", "artifacts": [qa.as_posix()]},
+            },
         ]
         reused = verify()
         self.assertEqual(reused["original_seq"], 2)
@@ -338,26 +471,61 @@ class RepositoryTest(unittest.TestCase):
         marker = self.root / "suites"
 
         def command(suite):
-            return [sys.executable, "-c", "from pathlib import Path; p=Path("
-                    + repr(str(marker)) + "); p.open('a').write(" + repr(suite + "\n") + ")"]
+            return [
+                sys.executable,
+                "-c",
+                "from pathlib import Path; p=Path("
+                + repr(str(marker))
+                + "); p.open('a').write("
+                + repr(suite + "\n")
+                + ")",
+            ]
 
         self.run["parameters"] = {"test_scope": "quick"}
         stream = io.StringIO()
         with contextlib.redirect_stdout(stream):
-            self.assertEqual(repo.run_tests(self.workspace, self.run, command("full"),
-                                            reuse_pass=True, quick_command=command("quick")), 0)
-        self.assertEqual(json.loads(stream.getvalue().splitlines()[0])["test_scope"], "quick")
-        self.run["previous_results"] = [{
-            "seq": 1, "node_id": "tests", "status": "completed",
-            "result": {"route": "next"},
-            "connector_receipt": {"kind": "command", "exit_code": 0,
-                                  "log": {"truncated": False}, "output": stream.getvalue()},
-        }]
+            self.assertEqual(
+                repo.run_tests(
+                    self.workspace,
+                    self.run,
+                    command("full"),
+                    reuse_pass=True,
+                    quick_command=command("quick"),
+                ),
+                0,
+            )
+        self.assertEqual(
+            json.loads(stream.getvalue().splitlines()[0])["test_scope"], "quick"
+        )
+        self.run["previous_results"] = [
+            {
+                "seq": 1,
+                "node_id": "tests",
+                "status": "completed",
+                "result": {"route": "next"},
+                "connector_receipt": {
+                    "kind": "command",
+                    "exit_code": 0,
+                    "log": {"truncated": False},
+                    "output": stream.getvalue(),
+                },
+            }
+        ]
         self.run["parameters"] = {}
         with contextlib.redirect_stdout(io.StringIO()) as stream:
-            self.assertEqual(repo.run_tests(self.workspace, self.run, command("full"),
-                                            reuse_pass=True, quick_command=command("quick")), 0)
-        self.assertEqual(json.loads(stream.getvalue().splitlines()[0])["mode"], "executed")
+            self.assertEqual(
+                repo.run_tests(
+                    self.workspace,
+                    self.run,
+                    command("full"),
+                    reuse_pass=True,
+                    quick_command=command("quick"),
+                ),
+                0,
+            )
+        self.assertEqual(
+            json.loads(stream.getvalue().splitlines()[0])["mode"], "executed"
+        )
         self.assertEqual(marker.read_text(), "quick\nfull\n")
         self.run["parameters"] = {"test_scope": "quick"}
         with self.assertRaises(ValueError):
@@ -365,55 +533,95 @@ class RepositoryTest(unittest.TestCase):
 
         self.run["parameters"] = {"test_scope": "full"}
         with contextlib.redirect_stdout(io.StringIO()) as stream:
-            self.assertEqual(repo.run_tests(
-                self.workspace, self.run, command("incremental"),
-                reuse_pass=True, incremental=True,
-            ), 0)
-        self.assertEqual(json.loads(stream.getvalue().splitlines()[0])["test_scope"], "incremental")
+            self.assertEqual(
+                repo.run_tests(
+                    self.workspace,
+                    self.run,
+                    command("incremental"),
+                    reuse_pass=True,
+                    incremental=True,
+                ),
+                0,
+            )
+        self.assertEqual(
+            json.loads(stream.getvalue().splitlines()[0])["test_scope"], "incremental"
+        )
         self.assertEqual(marker.read_text(), "quick\nfull\nincremental\n")
 
-    def test_incremental_runner_receives_prepared_base_and_never_reuses_another_base(self):
+    def test_incremental_runner_receives_prepared_base_and_never_reuses_another_base(
+        self,
+    ):
         baseline = repo.git(self.workspace, "rev-parse", "HEAD")
         (self.workspace / "README.md").write_text("Candidate\n")
         repo.git(self.workspace, "commit", "-am", "candidate")
         candidate = repo.git(self.workspace, "rev-parse", "HEAD")
         marker = self.root / "selected"
-        command = [sys.executable, "-c", (
-            "from pathlib import Path; import os; "
-            f"path = Path({str(marker)!r}); "
-            "with_input = os.environ['HARNESS_BASE_COMMIT'] + ' ' + os.environ['HARNESS_TASK_DOCUMENTS']; "
-            "path.open('a').write(with_input + '\\n')"
-        )]
+        command = [
+            sys.executable,
+            "-c",
+            (
+                "from pathlib import Path; import os; "
+                f"path = Path({str(marker)!r}); "
+                "with_input = os.environ['HARNESS_BASE_COMMIT'] + ' ' + os.environ['HARNESS_TASK_DOCUMENTS']; "
+                "path.open('a').write(with_input + '\\n')"
+            ),
+        ]
 
         def prepared(head, *, integrated=None):
             payload = {"head": head}
             if integrated:
                 payload["integration_base"] = integrated
-            return {"seq": 1, "node_id": "prepare", "status": "completed", "connector_receipt": {
-                "exit_code": 0, "log": {"truncated": False}, "output": json.dumps(payload),
-            }}
+            return {
+                "seq": 1,
+                "node_id": "prepare",
+                "status": "completed",
+                "connector_receipt": {
+                    "exit_code": 0,
+                    "log": {"truncated": False},
+                    "output": json.dumps(payload),
+                },
+            }
 
         def execute():
             with contextlib.redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(repo.run_tests(
-                    self.workspace, self.run, command, incremental=True, reuse_pass=True
-                ), 0)
+                self.assertEqual(
+                    repo.run_tests(
+                        self.workspace,
+                        self.run,
+                        command,
+                        incremental=True,
+                        reuse_pass=True,
+                    ),
+                    0,
+                )
             return json.loads(out.getvalue().splitlines()[0])
 
         self.run["previous_results"] = [prepared(baseline)]
         with patch.dict(os.environ, {"HARNESS_BASE_COMMIT": "untrusted"}):
             original = execute()
         self.assertEqual(original["base_commit"], baseline)
-        self.run["previous_results"].append({"seq": 2, "node_id": "tests", "status": "completed",
-            "result": {"route": "next"}, "connector_receipt": {
-                "kind": "command", "exit_code": 0, "log": {"truncated": False},
-                "output": json.dumps(original),
-            }})
+        self.run["previous_results"].append(
+            {
+                "seq": 2,
+                "node_id": "tests",
+                "status": "completed",
+                "result": {"route": "next"},
+                "connector_receipt": {
+                    "kind": "command",
+                    "exit_code": 0,
+                    "log": {"truncated": False},
+                    "output": json.dumps(original),
+                },
+            }
+        )
         self.assertEqual(execute()["original_seq"], 2)
         self.run["previous_results"].append(prepared(baseline, integrated=candidate))
         self.assertEqual(execute()["mode"], "executed")
         docs = repo.task_docs(self.run)
-        self.assertEqual(marker.read_text().splitlines(), [f"{baseline} {docs}", f"{candidate} {docs}"])
+        self.assertEqual(
+            marker.read_text().splitlines(),
+            [f"{baseline} {docs}", f"{candidate} {docs}"],
+        )
 
     def test_prepare_keeps_exported_command_logs_out_of_git_inventory(self):
         exclude = self.workspace / ".git/info/exclude"
@@ -430,10 +638,13 @@ class RepositoryTest(unittest.TestCase):
         receipt = repo.prepare(self.workspace, self.run, "main")
         self.assertTrue(receipt["continued"])
         self.assertEqual(exported.read_text(), "redacted retained output\n")
-        self.assertEqual(exclude.read_text().splitlines(), [
-            "/existing-local-file",
-            f"/workflow-output/{self.run['run_id']}/command-*.log",
-        ])
+        self.assertEqual(
+            exclude.read_text().splitlines(),
+            [
+                "/existing-local-file",
+                f"/workflow-output/{self.run['run_id']}/command-*.log",
+            ],
+        )
         self.assertEqual(
             repo.git(self.workspace, "ls-files", "--others", "--exclude-standard"),
             note.relative_to(self.workspace).as_posix(),
@@ -795,8 +1006,9 @@ class RepositoryTest(unittest.TestCase):
             b"gh" + b"s_" + b"0" * 30,
             b"github_" + b"pat_" + b"_" * 30,
         ):
-            with self.subTest(kind=marker[:3]), self.assertRaisesRegex(
-                ValueError, "Potential private credential"
+            with (
+                self.subTest(kind=marker[:3]),
+                self.assertRaisesRegex(ValueError, "Potential private credential"),
             ):
                 repo.check_publish_blob("check.png", data + marker)
 

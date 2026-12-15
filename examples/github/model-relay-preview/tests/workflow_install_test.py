@@ -18,9 +18,13 @@ class WorkflowInstallTest(unittest.TestCase):
     def test_deploy_only_runs_on_explicit_owner_dispatch(self):
         content = SOURCE.with_name("deploy-local.yml").read_text()
         triggers = content.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
-        self.assertEqual(re.findall(r"^  (\w+):", triggers, re.MULTILINE), ["workflow_dispatch"])
+        self.assertEqual(
+            re.findall(r"^  (\w+):", triggers, re.MULTILINE), ["workflow_dispatch"]
+        )
         self.assertIn("type: boolean\n        default: false", triggers)
-        prepare, deploy = content.split("\n  prepare:\n", 1)[1].split("\n  deploy:\n", 1)
+        prepare, deploy = content.split("\n  prepare:\n", 1)[1].split(
+            "\n  deploy:\n", 1
+        )
         self.assertIn(
             "github.ref == 'refs/heads/main' && github.actor == github.repository_owner && inputs.deploy",
             prepare,

@@ -39,26 +39,31 @@ def with_agent_timeout_policy(argv, policy):
     return updated
 
 
-def specification(root, binary, port, claude, claude_home, concurrency, agent_timeouts=None):
+def specification(
+    root, binary, port, claude, claude_home, concurrency, agent_timeouts=None
+):
     return {
         "root": str(root),
         "port": port,
         "path": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-        "argv": with_agent_timeout_policy([
-            str(binary),
-            "-listen",
-            f"127.0.0.1:{port}",
-            "-base-url",
-            f"http://127.0.0.1:{port}",
-            "-data",
-            str(root / "data"),
-            "-concurrency",
-            str(concurrency),
-            "-claude",
-            str(claude),
-            "-claude-config-home",
-            str(claude_home),
-        ], agent_timeouts),
+        "argv": with_agent_timeout_policy(
+            [
+                str(binary),
+                "-listen",
+                f"127.0.0.1:{port}",
+                "-base-url",
+                f"http://127.0.0.1:{port}",
+                "-data",
+                str(root / "data"),
+                "-concurrency",
+                str(concurrency),
+                "-claude",
+                str(claude),
+                "-claude-config-home",
+                str(claude_home),
+            ],
+            agent_timeouts,
+        ),
     }
 
 
@@ -78,7 +83,17 @@ def restart(target):
     subprocess.run(["launchctl", "kickstart", "-k", target], check=True, timeout=30)
 
 
-def upgrade(root, source, version, port, activate, confirm_idle, plist, expected_installed_digest=None, agent_timeouts=None):
+def upgrade(
+    root,
+    source,
+    version,
+    port,
+    activate,
+    confirm_idle,
+    plist,
+    expected_installed_digest=None,
+    agent_timeouts=None,
+):
     config_path = root / "instance.json"
     config = read_private(config_path)
     binary = root / "agent-platform"
@@ -94,8 +109,13 @@ def upgrade(root, source, version, port, activate, confirm_idle, plist, expected
         )
     old_binary, old_config = binary.read_bytes(), config_path.read_bytes()
     old_digest = digest(old_binary)
-    if expected_installed_digest is not None and expected_installed_digest != old_digest:
-        raise ValueError("Installed binary does not match the explicitly verified digest")
+    if (
+        expected_installed_digest is not None
+        and expected_installed_digest != old_digest
+    ):
+        raise ValueError(
+            "Installed binary does not match the explicitly verified digest"
+        )
     if config["build"]["sha256"] != old_digest and expected_installed_digest is None:
         raise ValueError(
             "Installed binary differs from its recorded digest; inspect drift before upgrading"
@@ -169,10 +189,15 @@ def main():
     p.add_argument("--activate", action="store_true")
     p.add_argument("--upgrade", action="store_true")
     p.add_argument("--confirm-idle", action="store_true")
-    p.add_argument("--agent-timeouts", choices=("enabled", "disabled"),
-                   help="Set the instance policy for Agent turns and continuation time limits")
-    p.add_argument("--expect-installed-sha256",
-                   help="Exact SHA-256 of an independently verified installed binary when the recorded digest is stale")
+    p.add_argument(
+        "--agent-timeouts",
+        choices=("enabled", "disabled"),
+        help="Set the instance policy for Agent turns and continuation time limits",
+    )
+    p.add_argument(
+        "--expect-installed-sha256",
+        help="Exact SHA-256 of an independently verified installed binary when the recorded digest is stale",
+    )
 
     args = p.parse_args()
     if args.expect_installed_sha256 and not args.upgrade:
@@ -197,8 +222,15 @@ def main():
     plist = Path.home() / "Library/LaunchAgents" / (label + ".plist")
     if args.upgrade:
         changed = upgrade(
-            root, source, version, args.port, args.activate, args.confirm_idle, plist,
-            args.expect_installed_sha256, args.agent_timeouts,
+            root,
+            source,
+            version,
+            args.port,
+            args.activate,
+            args.confirm_idle,
+            plist,
+            args.expect_installed_sha256,
+            args.agent_timeouts,
         )
         print(
             json.dumps(

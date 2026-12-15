@@ -9,6 +9,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import architecture_review
+from architecture_review import (
+    decision,
+    expose_artifacts,
+    load_candidate_runtime,
+    prepared_head,
+)
 from asset_snapshot import (
     PARSERS,
     prepare_arch_parsers,
@@ -18,25 +25,41 @@ from asset_snapshot import (
 )
 from claude_profile import configure, role_skills
 from repository import ReviewedSourceChanged, git, task_docs, verify_reviewed_tree
-import architecture_review
-from architecture_review import decision, expose_artifacts, load_candidate_runtime, prepared_head
 
 
 class ClaudeProfileTest(unittest.TestCase):
-    def test_legacy_browser_recheck_reads_latest_failed_gate_while_new_graph_hands_off_to_tests(self):
+    def test_legacy_browser_recheck_reads_latest_failed_gate_while_new_graph_hands_off_to_tests(
+        self,
+    ):
         from repository import failed_regression_for_recheck
 
-        graph = json.loads(Path(__file__).with_name("software-delivery.json").read_text())
+        graph = json.loads(
+            Path(__file__).with_name("software-delivery.json").read_text()
+        )
         configured = configure(graph)
         routes = {(e["source"], e["route"]): e["target"] for e in configured["edges"]}
         self.assertEqual(routes["development", "next"], "tests")
         self.assertEqual(routes["tests", "next"], "code_review")
-        self.assertNotIn("browser_recheck", [node["id"] for node in configured["nodes"]])
+        self.assertNotIn(
+            "browser_recheck", [node["id"] for node in configured["nodes"]]
+        )
 
-        failed = {"node_id": "tests", "seq": 6, "status": "completed",
-                  "result": {"route": "failed"}, "connector_receipt":
-                  {"kind": "command", "exit_code": 2, "log": {"truncated": False}, "output": "failure\n"}}
-        self.assertEqual(failed_regression_for_recheck({"previous_results": [failed]}), (6, "failure\n"))
+        failed = {
+            "node_id": "tests",
+            "seq": 6,
+            "status": "completed",
+            "result": {"route": "failed"},
+            "connector_receipt": {
+                "kind": "command",
+                "exit_code": 2,
+                "log": {"truncated": False},
+                "output": "failure\n",
+            },
+        }
+        self.assertEqual(
+            failed_regression_for_recheck({"previous_results": [failed]}),
+            (6, "failure\n"),
+        )
         passed = {**failed, "seq": 8, "result": {"route": "next"}}
         for steps in ([], [failed, passed]):
             with self.assertRaises(ValueError):
@@ -56,24 +79,42 @@ class ClaudeProfileTest(unittest.TestCase):
         report = {"model_review": {"findings": [existing, worse, new, unknown]}}
         self.assertTrue(hasattr(architecture_review, "compare_findings"))
         counts = architecture_review.compare_findings(
-            bundle, {**bundle, "sources": {"app.go": "badDependency(); newDependency()"}},
-            report, {"model_review": {"findings": [existing]}},
+            bundle,
+            {**bundle, "sources": {"app.go": "badDependency(); newDependency()"}},
+            report,
+            {"model_review": {"findings": [existing]}},
         )
-        self.assertEqual([x["disposition"] for x in counts], [
-            "existing", "worsened", "new_or_extended", "unresolved"
-        ])
-        self.assertTrue(all(x["disposition"] == "existing" for x in
-                            architecture_review.compare_findings(bundle, bundle, report)))
+        self.assertEqual(
+            [x["disposition"] for x in counts],
+            ["existing", "worsened", "new_or_extended", "unresolved"],
+        )
+        self.assertTrue(
+            all(
+                x["disposition"] == "existing"
+                for x in architecture_review.compare_findings(bundle, bundle, report)
+            )
+        )
 
     def test_extra_citation_on_baseline_finding_requires_causal_comparison(self):
-        original = {"checks": ["frontend"], "severity": "medium",
-                    "evidence": [{"path": "app.js", "quote": "const state = {}"},
-                                 {"path": "app.js", "quote": "function render() {}"}]}
+        original = {
+            "checks": ["frontend"],
+            "severity": "medium",
+            "evidence": [
+                {"path": "app.js", "quote": "const state = {}"},
+                {"path": "app.js", "quote": "function render() {}"},
+            ],
+        }
         extra = {"path": "favorites.js", "quote": "createFavorites({api})"}
         candidate = {**original, "evidence": [*original["evidence"], extra]}
-        base = {"sources": {"app.js": "const state = {}\nfunction render() {}"},
-                "review_checks": [{"name": "frontend"}], "rules": {"findings": []}}
-        changed = {**base, "sources": {**base["sources"], extra["path"]: extra["quote"]}}
+        base = {
+            "sources": {"app.js": "const state = {}\nfunction render() {}"},
+            "review_checks": [{"name": "frontend"}],
+            "rules": {"findings": []},
+        }
+        changed = {
+            **base,
+            "sources": {**base["sources"], extra["path"]: extra["quote"]},
+        }
         report = {"model_review": {"findings": [candidate]}}
         baseline = {"model_review": {"findings": [original]}}
         rows = architecture_review.compare_findings(base, changed, report, baseline)
@@ -82,25 +123,48 @@ class ClaudeProfileTest(unittest.TestCase):
     def test_model_delta_requires_causal_line_and_keeps_confirmed_baseline(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            original = {"checks": ["frontend"], "severity": "medium",
-                        "evidence": [{"path": "app.js", "quote": "const state = {}"}]}
+            original = {
+                "checks": ["frontend"],
+                "severity": "medium",
+                "evidence": [{"path": "app.js", "quote": "const state = {}"}],
+            }
             baseline = {"model_review": {"findings": [original]}}
             rows = [{"kind": "model", "disposition": "unresolved", "finding": original}]
+
             class Candidate:
                 def git(self, *_):
                     return b"+const widget = createWidget({api});\n const state = {};"
 
-            verdict = {"id": 0, "baseline_id": 0, "disposition": "new_or_extended",
-                       "reason": "Scope widened", "changed_line": " const state = {};"}
-            with patch.object(architecture_review.subprocess, "check_output",
-                              return_value=json.dumps({"verdicts": [verdict]}).encode()):
+            verdict = {
+                "id": 0,
+                "baseline_id": 0,
+                "disposition": "new_or_extended",
+                "reason": "Scope widened",
+                "changed_line": " const state = {};",
+            }
+            with patch.object(
+                architecture_review.subprocess,
+                "check_output",
+                return_value=json.dumps({"verdicts": [verdict]}).encode(),
+            ):
                 with self.assertRaisesRegex(ValueError, "changed source line"):
-                    architecture_review.compare_model_deltas(root, root, root, Candidate(), "base", rows, baseline)
+                    architecture_review.compare_model_deltas(
+                        root, root, root, Candidate(), "base", rows, baseline
+                    )
             self.assertEqual(rows[0]["disposition"], "unresolved")
-            verdict.update(disposition="existing", changed_line="", reason="The same state owns the same lifecycle")
-            with patch.object(architecture_review.subprocess, "check_output",
-                              return_value=json.dumps({"verdicts": [verdict]}).encode()):
-                architecture_review.compare_model_deltas(root, root, root, Candidate(), "base", rows, baseline)
+            verdict.update(
+                disposition="existing",
+                changed_line="",
+                reason="The same state owns the same lifecycle",
+            )
+            with patch.object(
+                architecture_review.subprocess,
+                "check_output",
+                return_value=json.dumps({"verdicts": [verdict]}).encode(),
+            ):
+                architecture_review.compare_model_deltas(
+                    root, root, root, Candidate(), "base", rows, baseline
+                )
             self.assertEqual(rows[0]["disposition"], "existing")
 
     def test_architecture_review_cannot_pass_incomplete_or_changed_source(self):
@@ -127,17 +191,28 @@ class ClaudeProfileTest(unittest.TestCase):
                 attempt = archive / str(len(attempts))
                 attempt.mkdir()
                 (attempt / "model-result.json").write_text("{}")
-                (archive / "latest-report.json").write_text(json.dumps({"errors": [problem]}))
+                (archive / "latest-report.json").write_text(
+                    json.dumps({"errors": [problem]})
+                )
                 return subprocess.CompletedProcess(argv, 2)
 
-            with patch.object(architecture_review.subprocess, "run", side_effect=inspect):
-                code, report, _ = architecture_review.inspect_architecture(root, root, output)
+            with patch.object(
+                architecture_review.subprocess, "run", side_effect=inspect
+            ):
+                code, report, _ = architecture_review.inspect_architecture(
+                    root, root, output
+                )
             self.assertEqual((code, report["errors"]), (2, [problem]))
             self.assertEqual(len(attempts), 2)
-            self.assertEqual(attempts[1][-4:], [
-                "--correct-review", str(root),
-                str(output / "architecture/1/model-result.json"), problem,
-            ])
+            self.assertEqual(
+                attempts[1][-4:],
+                [
+                    "--correct-review",
+                    str(root),
+                    str(output / "architecture/1/model-result.json"),
+                    problem,
+                ],
+            )
             self.assertTrue((output / "architecture/1/model-result.json").is_file())
 
     def test_review_feedback_reworks_on_findings_regardless_of_prior_rework(self):
@@ -209,7 +284,9 @@ class ClaudeProfileTest(unittest.TestCase):
             }
             for candidate in (review["candidate"], "d" * 40):
                 with self.subTest(candidate=candidate):
-                    code, feedback = invoke(10, {**review, "candidate": candidate}, prior)
+                    code, feedback = invoke(
+                        10, {**review, "candidate": candidate}, prior
+                    )
                     self.assertEqual(code, 0)
                     self.assertEqual(feedback["reason"], "review_findings")
             for actual_code, summary, prior_feedback, truncated, reason in (
@@ -331,9 +408,12 @@ class ClaudeProfileTest(unittest.TestCase):
             self.assertEqual(list(old_state.iterdir()), [])
 
             review_input = {
-                "kind": "architecture-review", "snapshot": "fixture",
+                "kind": "architecture-review",
+                "snapshot": "fixture",
                 "sources": {"policy.md": "shared policy"},
-                "review_checks": [{"name": "imports", "requirement": "use stable import"}],
+                "review_checks": [
+                    {"name": "imports", "requirement": "use stable import"}
+                ],
                 "rules": {"findings": []},
             }
             (arch / "archcheck.py").write_text(
@@ -344,7 +424,8 @@ class ClaudeProfileTest(unittest.TestCase):
                 "folder = Path('harness-output/architecture')\n"
                 "attempt = folder / 'fixture'\nattempt.mkdir()\n"
                 "(attempt / 'review-input.json').write_text("
-                + repr(json.dumps(review_input)) + ")\n"
+                + repr(json.dumps(review_input))
+                + ")\n"
                 "head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
                 "(folder / 'latest-report.json').write_text(json.dumps({"
                 "'git_head': head, 'snapshot': 'fixture', 'model_review': {'status': 'findings', "
@@ -355,10 +436,18 @@ class ClaudeProfileTest(unittest.TestCase):
             args = result.args.copy()
             args[-1] = tree_digest(arch)
             comparison = subprocess.run(
-                args, input=json.dumps(context), cwd=work, capture_output=True, text=True,
+                args,
+                input=json.dumps(context),
+                cwd=work,
+                capture_output=True,
+                text=True,
             )
             self.assertEqual(comparison.returncode, 0, comparison.stderr)
-            self.assertEqual(comparison.stderr, "", "The platform merges stderr into the JSON receipt")
+            self.assertEqual(
+                comparison.stderr,
+                "",
+                "The platform merges stderr into the JSON receipt",
+            )
             clean = json.loads(comparison.stdout)
             self.assertEqual(clean["baseline_findings"], 1)
             self.assertEqual(clean["regressions"], 0)
@@ -374,43 +463,64 @@ class ClaudeProfileTest(unittest.TestCase):
                 "import sys, os\nos.chdir(sys.argv[sys.argv.index('--root') + 1])\n"
                 "review_input['sources']['app.py'] = Path('app.py').read_text()\n"
             )
-            bundle.write_text("import json\nfrom pathlib import Path\n" + load_snapshot + "print(json.dumps(review_input))\n")
-            inspect.write_text(original_inspect.replace(
-                "folder = Path('harness-output/architecture')\n",
-                load_snapshot + "folder = Path('harness-output/architecture')\n",
-            ).replace(
-                "(attempt / 'review-input.json').write_text(" + repr(json.dumps(review_input)) + ")\n",
-                "(attempt / 'review-input.json').write_text(json.dumps(review_input))\n",
-            ))
+            bundle.write_text(
+                "import json\nfrom pathlib import Path\n"
+                + load_snapshot
+                + "print(json.dumps(review_input))\n"
+            )
+            inspect.write_text(
+                original_inspect.replace(
+                    "folder = Path('harness-output/architecture')\n",
+                    load_snapshot + "folder = Path('harness-output/architecture')\n",
+                ).replace(
+                    "(attempt / 'review-input.json').write_text("
+                    + repr(json.dumps(review_input))
+                    + ")\n",
+                    "(attempt / 'review-input.json').write_text(json.dumps(review_input))\n",
+                )
+            )
             changed_args = args[:-1] + [tree_digest(arch)]
             changed = subprocess.run(
-                changed_args, input=json.dumps(context), cwd=work, capture_output=True, text=True,
+                changed_args,
+                input=json.dumps(context),
+                cwd=work,
+                capture_output=True,
+                text=True,
             )
             checked = json.loads(changed.stdout)
             self.assertEqual(changed.returncode, 0, checked)
             self.assertFalse(checked["baseline_input_identical"])
             self.assertEqual(checked["baseline_findings"], 1)
-            self.assertTrue((work / "harness-output/architecture-baseline.json").is_file())
+            self.assertTrue(
+                (work / "harness-output/architecture-baseline.json").is_file()
+            )
             # Keep failed baseline evidence available for diagnosis without
             # classifying the candidate or handing it to QA.
-            inspect.write_text(inspect.read_text().replace(
-                "raise SystemExit(1)\n",
-                "if Path('app.py').read_text() == 'initial':\n"
-                "    path = folder / 'latest-report.json'\n"
-                "    report = json.loads(path.read_text())\n"
-                "    report['model_review'] = {'status': 'incomplete'}\n"
-                "    path.write_text(json.dumps(report))\n"
-                "    raise SystemExit(2)\n"
-                "raise SystemExit(1)\n",
-            ))
+            inspect.write_text(
+                inspect.read_text().replace(
+                    "raise SystemExit(1)\n",
+                    "if Path('app.py').read_text() == 'initial':\n"
+                    "    path = folder / 'latest-report.json'\n"
+                    "    report = json.loads(path.read_text())\n"
+                    "    report['model_review'] = {'status': 'incomplete'}\n"
+                    "    path.write_text(json.dumps(report))\n"
+                    "    raise SystemExit(2)\n"
+                    "raise SystemExit(1)\n",
+                )
+            )
             command = args[:-1] + [tree_digest(arch)]
             failed = subprocess.run(
-                command, input=json.dumps(context), cwd=work,
-                capture_output=True, text=True,
+                command,
+                input=json.dumps(context),
+                cwd=work,
+                capture_output=True,
+                text=True,
             )
             receipt = json.loads(failed.stdout)
             self.assertEqual(failed.returncode, 20, receipt)
-            retained = json.loads((work / "harness-output/architecture-baseline.json").read_text())
+            retained = json.loads(
+                (work / "harness-output/architecture-baseline.json").read_text()
+            )
             self.assertEqual(retained["git_head"], base)
             self.assertEqual(retained["model_review"]["status"], "incomplete")
             self.assertIn("status=incomplete", receipt["errors"][0])
@@ -420,23 +530,34 @@ class ClaudeProfileTest(unittest.TestCase):
             # With the same exact review input, invalid references can prevent
             # cataloguing old model findings without introducing a candidate delta.
             fake = arch / "inspect_project.py"
-            broken = fake.read_text().replace(
-                "'git_head': head, 'snapshot': 'fixture', 'model_review': {'status': 'findings',",
-                "'git_head': head, 'snapshot': 'fixture', 'model_review': {'status': 'incomplete',",
-            ).replace("raise SystemExit(1)", (
-                "path = folder / 'latest-report.json'\n"
-                "report = json.loads(path.read_text())\n"
-                "report['errors'] = ['evidence quotation must match one exact unique span: policy.md']\n"
-                "report['model_review']['findings'] = []\n"
-                "path.write_text(json.dumps(report))\n"
-                "raise SystemExit(2)"
-            ))
+            broken = (
+                fake.read_text()
+                .replace(
+                    "'git_head': head, 'snapshot': 'fixture', 'model_review': {'status': 'findings',",
+                    "'git_head': head, 'snapshot': 'fixture', 'model_review': {'status': 'incomplete',",
+                )
+                .replace(
+                    "raise SystemExit(1)",
+                    (
+                        "path = folder / 'latest-report.json'\n"
+                        "report = json.loads(path.read_text())\n"
+                        "report['errors'] = ['evidence quotation must match one exact unique span: policy.md']\n"
+                        "report['model_review']['findings'] = []\n"
+                        "path.write_text(json.dumps(report))\n"
+                        "raise SystemExit(2)"
+                    ),
+                )
+            )
             fake.write_text(broken)
 
             def run_review():
                 command = args[:-1] + [tree_digest(arch)]
                 completed = subprocess.run(
-                    command, input=json.dumps(context), cwd=work, capture_output=True, text=True,
+                    command,
+                    input=json.dumps(context),
+                    cwd=work,
+                    capture_output=True,
+                    text=True,
                 )
                 return completed.returncode, json.loads(completed.stdout)
 
@@ -446,7 +567,11 @@ class ClaudeProfileTest(unittest.TestCase):
             self.assertTrue(checked["baseline_model_incomplete"])
             self.assertEqual(checked["regressions"], 0)
             (arch / "archcheck.py").write_text(
-                "print(" + repr(json.dumps({**review_input, "sources": {"policy.md": "changed"}})) + ")\n"
+                "print("
+                + repr(
+                    json.dumps({**review_input, "sources": {"policy.md": "changed"}})
+                )
+                + ")\n"
             )
             code, checked = run_review()
             self.assertEqual(code, 20)
@@ -649,29 +774,51 @@ class ClaudeProfileTest(unittest.TestCase):
             without_screenshots = git(root, "write-tree")
             run = {"run_id": "a" * 32}
             directory = task_docs(run)
-            before, after = [directory + f"/development/evidence/{name}.png" for name in ("before", "after")]
+            before, after = [
+                directory + f"/development/evidence/{name}.png"
+                for name in ("before", "after")
+            ]
             pr = root / directory / "pr.md"
             (root / before).parent.mkdir(parents=True)
             for name in (before, after):
                 (root / name).write_bytes(b"\x89PNG\r\n\x1a\n")
             git(root, "add", "--all")
             url = f"https://raw.githubusercontent.com/owner/project/workflow/{run['run_id']}/"
-            params = {"visual_evidence": "before_after", "before": [before], "after": [after]}
+            params = {
+                "visual_evidence": "before_after",
+                "before": [before],
+                "after": [after],
+            }
             report = directory + "/qa.md"
             (root / report).write_text("Independent QA evidence")
             qa = {"route": "next", "artifacts": [report]}
 
             def review(tree):
-                return {"node_id": "code_review", "status": "completed", "connector_receipt": {
-                    "exit_code": 0, "output": json.dumps({
-                        "candidate": tree, "exit_code": 0, "source_unchanged": True,
-                    }),
-                }}
+                return {
+                    "node_id": "code_review",
+                    "status": "completed",
+                    "connector_receipt": {
+                        "exit_code": 0,
+                        "output": json.dumps(
+                            {
+                                "candidate": tree,
+                                "exit_code": 0,
+                                "source_unchanged": True,
+                            }
+                        ),
+                    },
+                }
 
             run["previous_results"] = [
-                {"node_id": "development", "status": "completed", "result": {
-                    "route": "next", "artifacts": [before, after], "params": params,
-                }},
+                {
+                    "node_id": "development",
+                    "status": "completed",
+                    "result": {
+                        "route": "next",
+                        "artifacts": [before, after],
+                        "params": params,
+                    },
+                },
                 review(git(root, "write-tree")),
                 {"node_id": "qa", "status": "completed", "result": qa},
             ]
@@ -687,7 +834,9 @@ class ClaudeProfileTest(unittest.TestCase):
             verify()
             run["previous_results"][1] = review(without_screenshots)
             qa["artifacts"] = [report, before, after]
-            with self.assertRaisesRegex(ValueError, "Screenshot missing from the reviewed candidate"):
+            with self.assertRaisesRegex(
+                ValueError, "Screenshot missing from the reviewed candidate"
+            ):
                 verify()
 
     def test_reviewed_tree_accepts_evidence_but_rejects_source_changes(self):
@@ -801,9 +950,13 @@ class ClaudeProfileTest(unittest.TestCase):
                 verify_reviewed_tree(root, run, git(root, "write-tree"))
 
     def test_qa_checks_the_same_artifacts_before_approval_and_publication(self):
-        graph = json.loads(Path(__file__).with_name("software-delivery.json").read_text())
-        routes = {(edge["source"], edge["route"]): edge["target"]
-                  for edge in configure(graph)["edges"]}
+        graph = json.loads(
+            Path(__file__).with_name("software-delivery.json").read_text()
+        )
+        routes = {
+            (edge["source"], edge["route"]): edge["target"]
+            for edge in configure(graph)["edges"]
+        }
         self.assertEqual(routes["qa", "next"], "qa_check")
         self.assertEqual(routes["qa_check", "next"], "approval")
         self.assertEqual(routes["qa_check", "failed"], "qa")
@@ -821,13 +974,28 @@ class ClaudeProfileTest(unittest.TestCase):
             git(root, "add", "--all")
             candidate = git(root, "write-tree")
             run["previous_results"] = [
-                {"node_id": "code_review", "status": "completed", "connector_receipt": {
-                    "exit_code": 0, "output": json.dumps({"candidate": candidate,
-                        "exit_code": 0, "source_unchanged": True}),
-                }},
-                {"node_id": "qa", "status": "completed", "result": {
-                    "route": "next", "artifacts": [new_log, old_fixture],
-                }},
+                {
+                    "node_id": "code_review",
+                    "status": "completed",
+                    "connector_receipt": {
+                        "exit_code": 0,
+                        "output": json.dumps(
+                            {
+                                "candidate": candidate,
+                                "exit_code": 0,
+                                "source_unchanged": True,
+                            }
+                        ),
+                    },
+                },
+                {
+                    "node_id": "qa",
+                    "status": "completed",
+                    "result": {
+                        "route": "next",
+                        "artifacts": [new_log, old_fixture],
+                    },
+                },
             ]
             (root / new_log).write_text("second run\n")
             (root / directory / "pr.md").write_text("PR body\n")
@@ -957,7 +1125,9 @@ class ClaudeProfileTest(unittest.TestCase):
                 snapshot(source, root / "installed", False, receipt)[0], installed
             )
 
-    def test_review_checks_out_pinned_main_separately_from_pending_merge_candidate(self):
+    def test_review_checks_out_pinned_main_separately_from_pending_merge_candidate(
+        self,
+    ):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             workspace, private, tool = root / "task", root / "private", root / "tool"
@@ -982,30 +1152,68 @@ class ClaudeProfileTest(unittest.TestCase):
             runtime.git(workspace, "merge", "--quiet", "--no-commit", "main")
             branch = runtime.git(workspace, "rev-parse", "HEAD").decode().strip()
             self.assertNotEqual(base, branch)
-            context = {"workspace_path": str(workspace), "previous_results": [{
-                "node_id": "prepare", "status": "completed", "connector_receipt": {
-                    "exit_code": 0, "output": json.dumps({"head": branch, "integration_base": base}),
-                },
-            }]}
+            context = {
+                "workspace_path": str(workspace),
+                "previous_results": [
+                    {
+                        "node_id": "prepare",
+                        "status": "completed",
+                        "connector_receipt": {
+                            "exit_code": 0,
+                            "output": json.dumps(
+                                {"head": branch, "integration_base": base}
+                            ),
+                        },
+                    }
+                ],
+            }
 
-            def read_baseline(_args, git_runtime, _arch, _output, _workspace,
-                              pinned_base, _before, _candidate, **_options):
+            def read_baseline(
+                _args,
+                git_runtime,
+                _arch,
+                _output,
+                _workspace,
+                pinned_base,
+                _before,
+                _candidate,
+                **_options,
+            ):
                 checkout = Path.cwd()
                 baseline = private / "baseline"
-                git_runtime.git(checkout, "worktree", "add", "--quiet", "--detach", str(baseline), pinned_base)
+                git_runtime.git(
+                    checkout,
+                    "worktree",
+                    "add",
+                    "--quiet",
+                    "--detach",
+                    str(baseline),
+                    pinned_base,
+                )
                 self.assertEqual((baseline / "new-main.txt").read_text(), "new main")
                 self.assertFalse((baseline / "feature.txt").exists())
-                self.assertEqual((checkout / "feature.txt").read_text(), "verified feature")
+                self.assertEqual(
+                    (checkout / "feature.txt").read_text(), "verified feature"
+                )
                 return "reviewed both trees"
 
-            with patch("asset_snapshot.tree_digest", return_value="fixture"), \
-                 patch("asset_snapshot.verify_arch_parsers"), \
-                 patch("sys.stdin", io.StringIO(json.dumps(context))), \
-                 patch("architecture_review.run_archcheck", side_effect=read_baseline):
+            with (
+                patch("asset_snapshot.tree_digest", return_value="fixture"),
+                patch("asset_snapshot.verify_arch_parsers"),
+                patch("sys.stdin", io.StringIO(json.dumps(context))),
+                patch("architecture_review.run_archcheck", side_effect=read_baseline),
+            ):
                 args = SimpleNamespace(arch_tool_root=tool, arch_digest="fixture")
-                self.assertEqual(architecture_review.review(args, runtime, workspace, private), "reviewed both trees")
-            self.assertEqual(runtime.git(workspace, "rev-parse", "HEAD").decode().strip(), branch)
-            self.assertEqual(runtime.git(workspace, "rev-parse", "MERGE_HEAD").decode().strip(), base)
+                self.assertEqual(
+                    architecture_review.review(args, runtime, workspace, private),
+                    "reviewed both trees",
+                )
+            self.assertEqual(
+                runtime.git(workspace, "rev-parse", "HEAD").decode().strip(), branch
+            )
+            self.assertEqual(
+                runtime.git(workspace, "rev-parse", "MERGE_HEAD").decode().strip(), base
+            )
 
     def test_review_uses_completed_platform_receipt_not_agent_result(self):
         row = {

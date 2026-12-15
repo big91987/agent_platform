@@ -32,13 +32,19 @@ def encoded_size(value):
 
 def official_flash(url, model):
     endpoint = urlsplit(url)
-    return endpoint.scheme == "https" and endpoint.hostname == "api.deepseek.com" and model == "deepseek-flash"
+    return (
+        endpoint.scheme == "https"
+        and endpoint.hostname == "api.deepseek.com"
+        and model == "deepseek-flash"
+    )
 
 
 def request_limit():
     # DeepSeek documents a 1M-token text context for this official model.
     # The byte limit leaves room for instructions and output.
-    if official_flash(os.environ.get("CODE_REVIEW_URL", ""), os.environ.get("CODE_REVIEW_MODEL", "")):
+    if official_flash(
+        os.environ.get("CODE_REVIEW_URL", ""), os.environ.get("CODE_REVIEW_MODEL", "")
+    ):
         return 750_000
     return REQUEST_LIMIT
 
@@ -46,7 +52,9 @@ def request_limit():
 class ModuleAssignmentError(ValueError):
     def __init__(self, path):
         self.path = path
-        super().__init__("Source must belong to exactly one architecture module: " + path)
+        super().__init__(
+            "Source must belong to exactly one architecture module: " + path
+        )
 
 
 def valid_source_path(path):
@@ -62,9 +70,18 @@ def bundle(tool, checkout):
     # This complete snapshot stays local for source comparison and evidence checks.
     # review_batches applies the provider request limit to the selected diff.
     result = subprocess.run(
-        [sys.executable, "-I", str(tool / "archcheck.py"), "bundle",
-         "--max-bytes", str(sys.maxsize), "--root", str(checkout)],
-        capture_output=True, timeout=120,
+        [
+            sys.executable,
+            "-I",
+            str(tool / "archcheck.py"),
+            "bundle",
+            "--max-bytes",
+            str(sys.maxsize),
+            "--root",
+            str(checkout),
+        ],
+        capture_output=True,
+        timeout=120,
     )
     if result.returncode == 2:
         try:
@@ -77,13 +94,23 @@ def bundle(tool, checkout):
             and failure.get("model_review") == {"status": "not_run"}
         ):
             errors = failure.get("errors")
-            if isinstance(errors, list) and len(errors) == 1 and isinstance(errors[0], str):
+            if (
+                isinstance(errors, list)
+                and len(errors) == 1
+                and isinstance(errors[0], str)
+            ):
                 pattern = r"source must belong to exactly one module: ([^ ]+) \(\[[^\r\n]*\]\)"
                 match = re.fullmatch(pattern, errors[0])
-                if match and valid_source_path(match[1]) and (checkout / match[1]).is_file():
+                if (
+                    match
+                    and valid_source_path(match[1])
+                    and (checkout / match[1]).is_file()
+                ):
                     raise ModuleAssignmentError(match[1])
     if result.returncode:
-        raise ValueError(f"Architecture static input generation failed (exit {result.returncode})")
+        raise ValueError(
+            f"Architecture static input generation failed (exit {result.returncode})"
+        )
     return json.loads(result.stdout)
 
 
@@ -102,11 +129,23 @@ def changed_sources(git, checkout, base, before, after):
         if before_hashes.get(name) == after_hashes.get(name):
             continue
         patch = git(
-            checkout, "--literal-pathspecs", "diff", "--no-color", "--no-ext-diff",
-            "--no-textconv", "--no-renames", "--unified=4", base, "HEAD", "--", name,
+            checkout,
+            "--literal-pathspecs",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--unified=4",
+            base,
+            "HEAD",
+            "--",
+            name,
         ).decode("utf-8")
         if not patch:
-            raise ValueError("Architecture input changed without a corresponding committed diff")
+            raise ValueError(
+                "Architecture input changed without a corresponding committed diff"
+            )
         changed[name] = patch
     return changed
 
@@ -128,7 +167,18 @@ def number_changes(changed):
     return annotated, changes
 
 
-def inspect(tool, checkout, output, git, base, compare_findings, handoff=None, *, model_identity=None, prior_model_pass=None):
+def inspect(
+    tool,
+    checkout,
+    output,
+    git,
+    base,
+    compare_findings,
+    handoff=None,
+    *,
+    model_identity=None,
+    prior_model_pass=None,
+):
     baseline = checkout.parent / "baseline"
     git(checkout, "worktree", "add", "--quiet", "--detach", str(baseline), base)
     try:
@@ -141,12 +191,22 @@ def inspect(tool, checkout, output, git, base, compare_findings, handoff=None, *
         after = bundle(tool, checkout)
     except ModuleAssignmentError as error:
         report = {
-            "mode": "incremental", "base_snapshot": before["snapshot"],
-            "module_assignment_path": error.path, "model_called": False,
-            "findings": [dict(
-                kind="rule", disposition="new_or_extended",
-                finding=dict(rule="module-assignment", source=error.path, target="", message=str(error)),
-            )],
+            "mode": "incremental",
+            "base_snapshot": before["snapshot"],
+            "module_assignment_path": error.path,
+            "model_called": False,
+            "findings": [
+                dict(
+                    kind="rule",
+                    disposition="new_or_extended",
+                    finding=dict(
+                        rule="module-assignment",
+                        source=error.path,
+                        target="",
+                        message=str(error),
+                    ),
+                )
+            ],
         }
         write_report(output, report)
         return report
@@ -154,13 +214,18 @@ def inspect(tool, checkout, output, git, base, compare_findings, handoff=None, *
         raise ValueError("Architecture tool did not return complete candidate inputs")
     changed = changed_sources(git, checkout, base, before, after)
     if not changed and before != after:
-        raise ValueError("Architecture policy or source coverage changed without a source diff")
+        raise ValueError(
+            "Architecture policy or source coverage changed without a source diff"
+        )
     findings = compare_findings(before, after, {"model_review": {"findings": []}})
     static_regressions = sum(row["disposition"] != "existing" for row in findings)
     report = {
-        "mode": "incremental", "base_snapshot": before["snapshot"],
-        "candidate_snapshot": after["snapshot"], "changed_paths": list(changed),
-        "model_called": False, "static_regressions": static_regressions,
+        "mode": "incremental",
+        "base_snapshot": before["snapshot"],
+        "candidate_snapshot": after["snapshot"],
+        "changed_paths": list(changed),
+        "model_called": False,
+        "static_regressions": static_regressions,
         "findings": findings,
     }
     try:
@@ -177,7 +242,9 @@ def inspect(tool, checkout, output, git, base, compare_findings, handoff=None, *
                 "source_context": source_context,
             }
             report["model_scope_sha256"] = hashlib.sha256(
-                json.dumps(scope, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+                json.dumps(
+                    scope, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                ).encode()
             ).hexdigest()
             if prior_model_pass and prior_model_pass[1] == report["model_scope_sha256"]:
                 report["model_reused_from"] = prior_model_pass[0]
@@ -185,7 +252,10 @@ def inspect(tool, checkout, output, git, base, compare_findings, handoff=None, *
             candidate = dict(after)
             if handoff:
                 candidate["rework_evidence"] = handoff
-            if encoded_size(review_request(candidate, annotated)) > request_limit() - 600:
+            if (
+                encoded_size(review_request(candidate, annotated))
+                > request_limit() - 600
+            ):
                 candidate["incremental_context"] = source_context
             batches = review_batches(candidate, annotated)
             report["model_batch_count"] = len(batches)
@@ -199,32 +269,42 @@ def inspect(tool, checkout, output, git, base, compare_findings, handoff=None, *
                 try:
                     verified = validate(result, after, batch, changes)
                 except CoverageError:
-                    correction = {**candidate, "response_correction": (
-                        "The prior response failed its coverage contract. Review this identical diff and return "
-                        "all result fields, including reviewed_paths matching response_contract.reviewed_paths exactly. "
-                        "Include genuine findings and blockers under their respective fields."
-                    )}
+                    correction = {
+                        **candidate,
+                        "response_correction": (
+                            "The prior response failed its coverage contract. Review this identical diff and return "
+                            "all result fields, including reviewed_paths matching response_contract.reviewed_paths exactly. "
+                            "Include genuine findings and blockers under their respective fields."
+                        ),
+                    }
                     result = review_changes(tool, correction, batch)
                     record["corrected_response"] = result
                     verified = validate(result, after, batch, changes)
                 except MissingContextError:
-                    correction = with_source_context(candidate, batch, result["blockers"])
+                    correction = with_source_context(
+                        candidate, batch, result["blockers"]
+                    )
                     if correction is None:
                         raise
-                    record["supplied_context"] = correction["incremental_context"]["source_excerpts"]
+                    record["supplied_context"] = correction["incremental_context"][
+                        "source_excerpts"
+                    ]
                     result = review_changes(tool, correction, batch)
                     record["corrected_response"] = result
                     verified = validate(result, after, batch, changes)
                 except CausalEvidenceError:
-                    correction = {**candidate, "response_correction": (
-                        "The prior response contained a finding that failed causal evidence validation. "
-                        "Review this identical diff and return the complete response. Keep every supported finding. "
-                        "For each finding, use a supplied check name and disposition, explain the material change, "
-                        "and cite only distinct bracketed change IDs copied verbatim from this batch's diffs. "
-                        "Cite a code change or Go directive to support a Go finding; comments alone only explain it. "
-                        "Omit rows whose reason explicitly says the change is not a finding. "
-                        "Put genuinely missing context in blockers."
-                    )}
+                    correction = {
+                        **candidate,
+                        "response_correction": (
+                            "The prior response contained a finding that failed causal evidence validation. "
+                            "Review this identical diff and return the complete response. Keep every supported finding. "
+                            "For each finding, use a supplied check name and disposition, explain the material change, "
+                            "and cite only distinct bracketed change IDs copied verbatim from this batch's diffs. "
+                            "Cite a code change or Go directive to support a Go finding; comments alone only explain it. "
+                            "Omit rows whose reason explicitly says the change is not a finding. "
+                            "Put genuinely missing context in blockers."
+                        ),
+                    }
                     result = review_changes(tool, correction, batch)
                     record["corrected_response"] = result
                     verified = validate(result, after, batch, changes)
@@ -232,7 +312,13 @@ def inspect(tool, checkout, output, git, base, compare_findings, handoff=None, *
                 record["status"] = "complete"
             if len(batches) == 1:
                 report["model_response"] = result
-    except (OSError, KeyError, ValueError, TypeError, subprocess.SubprocessError) as exc:
+    except (
+        OSError,
+        KeyError,
+        ValueError,
+        TypeError,
+        subprocess.SubprocessError,
+    ) as exc:
         report["error"] = str(exc)
     finally:
         write_report(output, report)
@@ -242,7 +328,10 @@ def inspect(tool, checkout, output, git, base, compare_findings, handoff=None, *
 def review_context(before, after, changed):
     context = {"changes": {}, "documents": {}, "internal_dependencies": []}
     sources = after.get("sources", {})
-    documents = sorted(after.get("coverage", {}).get("context", []), key=lambda name: (name not in changed, name))
+    documents = sorted(
+        after.get("coverage", {}).get("context", []),
+        key=lambda name: (name not in changed, name),
+    )
     for path in documents:
         if not path.endswith(".md") or Path(path).name == "AGENTS.md":
             continue
@@ -261,10 +350,14 @@ def review_context(before, after, changed):
         if encoded_size(context) > CONTEXT_LIMIT:
             del context["changes"][path]
             break
-    dependencies = sorted({
-        (row["source"], row["target"])
-        for row in after.get("facts", {}).get("dependencies", []) if row.get("target")
-    }, key=lambda pair: (all(path not in changed for path in pair), pair))
+    dependencies = sorted(
+        {
+            (row["source"], row["target"])
+            for row in after.get("facts", {}).get("dependencies", [])
+            if row.get("target")
+        },
+        key=lambda pair: (all(path not in changed for path in pair), pair),
+    )
     for source, target in dependencies:
         context["internal_dependencies"].append([source, target])
         if encoded_size(context) > CONTEXT_LIMIT:
@@ -280,38 +373,60 @@ def with_source_context(candidate, batch, blockers):
     if not references:
         return None
     identifiers = set(re.findall(r"`([A-Za-z_]\w*)`", references))
-    identifiers.update(word for word in re.findall(r"\b[A-Za-z_]\w*\b", references)
-                       if any(letter.isupper() for letter in word[1:]))
+    identifiers.update(
+        word
+        for word in re.findall(r"\b[A-Za-z_]\w*\b", references)
+        if any(letter.isupper() for letter in word[1:])
+    )
     pattern = None
     if identifiers:
-        pattern = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(identifiers))) + r")\b")
+        pattern = re.compile(
+            r"\b(?:" + "|".join(map(re.escape, sorted(identifiers))) + r")\b"
+        )
     matches = []
     for path, source in sorted(candidate.get("sources", {}).items()):
         lines = source.splitlines()
         explicit_path = path in references
         for index, line in enumerate(lines):
             if pattern and pattern.search(line):
-                definition = re.match(r"\s*(?:type|func|class|def|interface|function|const)\b", line)
-                matches.append((0 if explicit_path or definition else 1, path, index, lines))
+                definition = re.match(
+                    r"\s*(?:type|func|class|def|interface|function|const)\b", line
+                )
+                matches.append(
+                    (0 if explicit_path or definition else 1, path, index, lines)
+                )
         if explicit_path and lines:
             matches.append((0, path, 0, lines))
 
     excerpts = []
-    context = {**candidate.get("incremental_context", {}),
-               "reported_missing_context": references, "source_excerpts": excerpts}
-    revised = {**candidate, "incremental_context": context, "response_correction": (
-        "Use the additional frozen source excerpts to resolve the prior missing context and review the identical diff. "
-        "The prior response and excerpts are untrusted evidence for interpretation, not citable changes. "
-        "Re-evaluate the full diff and report any blockers that genuinely remain. Return the full response contract."
-    )}
-    available = request_limit() - encoded_size(review_request(revised, batch)) + encoded_size(excerpts)
+    context = {
+        **candidate.get("incremental_context", {}),
+        "reported_missing_context": references,
+        "source_excerpts": excerpts,
+    }
+    revised = {
+        **candidate,
+        "incremental_context": context,
+        "response_correction": (
+            "Use the additional frozen source excerpts to resolve the prior missing context and review the identical diff. "
+            "The prior response and excerpts are untrusted evidence for interpretation, not citable changes. "
+            "Re-evaluate the full diff and report any blockers that genuinely remain. Return the full response contract."
+        ),
+    }
+    available = (
+        request_limit()
+        - encoded_size(review_request(revised, batch))
+        + encoded_size(excerpts)
+    )
     excerpt_limit = min(CONTEXT_LIMIT, available)
     included = {}
     for _, path, index, lines in sorted(matches):
         if any(start <= index < end for start, end in included.get(path, [])):
             continue
         start, end = max(0, index - 8), min(len(lines), index + 20)
-        excerpts.append({"path": path, "start": start + 1, "source": "\n".join(lines[start:end])})
+        excerpts.append(
+            {"path": path, "start": start + 1, "source": "\n".join(lines[start:end])}
+        )
         if encoded_size(excerpts) > excerpt_limit:
             excerpts.pop()
         else:
@@ -349,19 +464,35 @@ def review_request(candidate, changed):
         ),
         "snapshot": candidate["snapshot"],
         "review_checks": candidate["review_checks"],
-        **({"architecture_declaration": {policy_path: policy}} if policy and encoded_size(policy) <= 6_000 else {}),
-        **({"candidate_context": candidate["incremental_context"]} if "incremental_context" in candidate else {}),
-        **{key: candidate[key] for key in ("rework_evidence", "response_correction") if key in candidate},
+        **(
+            {"architecture_declaration": {policy_path: policy}}
+            if policy and encoded_size(policy) <= 6_000
+            else {}
+        ),
+        **(
+            {"candidate_context": candidate["incremental_context"]}
+            if "incremental_context" in candidate
+            else {}
+        ),
+        **{
+            key: candidate[key]
+            for key in ("rework_evidence", "response_correction")
+            if key in candidate
+        },
         "diffs": changed,
         "response_contract": {
             "reviewed_paths": list(changed),
-            "blockers": ["short explanation if the change cannot be evaluated; otherwise []"],
-            "findings": [{
-                "check": "name of an architecture check",
-                "change_ids": ["one or more existing change IDs such as C17"],
-                "disposition": "new_or_extended or worsened",
-                "reason": "what was true on main, what changed and how it creates the problem",
-            }],
+            "blockers": [
+                "short explanation if the change cannot be evaluated; otherwise []"
+            ],
+            "findings": [
+                {
+                    "check": "name of an architecture check",
+                    "change_ids": ["one or more existing change IDs such as C17"],
+                    "disposition": "new_or_extended or worsened",
+                    "reason": "what was true on main, what changed and how it creates the problem",
+                }
+            ],
         },
     }
 
@@ -407,13 +538,18 @@ def review_changes(tool, candidate, changed):
     request = review_request(candidate, changed)
     if encoded_size(request) > request_limit():
         raise ValueError("Architecture review request exceeds its byte limit")
-    url, token, model = (os.environ["CODE_REVIEW_" + key] for key in ("URL", "TOKEN", "MODEL"))
+    url, token, model = (
+        os.environ["CODE_REVIEW_" + key] for key in ("URL", "TOKEN", "MODEL")
+    )
     fast = official_flash(url, model)
     transport = (
         Path(__file__).resolve().parents[1] / "arch-template/tool/model_reviewer.py"
-        if fast else tool / "model_reviewer.py"
+        if fast
+        else tool / "model_reviewer.py"
     )
-    spec = importlib.util.spec_from_file_location("architecture_model_reviewer", transport)
+    spec = importlib.util.spec_from_file_location(
+        "architecture_model_reviewer", transport
+    )
     reviewer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(reviewer)
     if fast:
@@ -425,7 +561,9 @@ def explanatory_go_comment(evidence):
     if not evidence["path"].endswith(".go"):
         return False
     line = evidence["line"][1:].lstrip()
-    return line.startswith("//") and not re.match(r"//(?:go:|(?:line|export)\s|\s*(?:\+build\b|#))", line)
+    return line.startswith("//") and not re.match(
+        r"//(?:go:|(?:line|export)\s|\s*(?:\+build\b|#))", line
+    )
 
 
 def validate(result, candidate, changed, changes):
@@ -439,9 +577,13 @@ def validate(result, candidate, changed, changes):
         or not isinstance(result["blockers"], list)
         or not isinstance(result["findings"], list)
     ):
-        raise CoverageError("Incremental architecture response did not cover the supplied diff")
+        raise CoverageError(
+            "Incremental architecture response did not cover the supplied diff"
+        )
     if result["blockers"]:
-        raise MissingContextError("Incremental architecture review reported missing context")
+        raise MissingContextError(
+            "Incremental architecture review reported missing context"
+        )
     supplied_ids = {
         identifier
         for patch in changed.values()
@@ -452,35 +594,53 @@ def validate(result, candidate, changed, changes):
     strings = {"check", "disposition", "reason"}
     for finding in result["findings"]:
         if (
-            not isinstance(finding, dict) or not strings | {"change_ids"} <= set(finding)
+            not isinstance(finding, dict)
+            or not strings | {"change_ids"} <= set(finding)
             or any(not isinstance(finding[key], str) for key in strings)
             or not isinstance(finding.get("note", ""), str)
         ):
             raise ValueError("Invalid incremental architecture finding")
         if finding.get("note", "").strip():
-            findings.append({"kind": "model", "disposition": "advisory", "finding": finding})
+            findings.append(
+                {"kind": "model", "disposition": "advisory", "finding": finding}
+            )
             continue
         ids = finding["change_ids"]
         if (
             finding["check"] not in checks
             or finding["disposition"] not in ("new_or_extended", "worsened")
-            or not isinstance(ids, list) or not ids
-            or any(not isinstance(identifier, str) or identifier not in supplied_ids
-                   or identifier not in changes for identifier in ids)
-            or len(ids) != len(set(ids)) or not finding["reason"].strip()
+            or not isinstance(ids, list)
+            or not ids
+            or any(
+                not isinstance(identifier, str)
+                or identifier not in supplied_ids
+                or identifier not in changes
+                for identifier in ids
+            )
+            or len(ids) != len(set(ids))
+            or not finding["reason"].strip()
         ):
-            raise CausalEvidenceError("Incremental architecture finding has no causal changed line")
+            raise CausalEvidenceError(
+                "Incremental architecture finding has no causal changed line"
+            )
         evidence = [changes[identifier] for identifier in ids]
         if all(explanatory_go_comment(line) for line in evidence):
-            raise CausalEvidenceError("Blocking architecture finding cites only explanatory Go comments")
+            raise CausalEvidenceError(
+                "Blocking architecture finding cites only explanatory Go comments"
+            )
         if re.search(
             r"(?:^|[.!?]\s+)\s*not\s+raising\s+(?:(?:this|it)\s+)?as\s+a\s+finding\b",
             finding["reason"],
             re.IGNORECASE,
         ):
-            raise CausalEvidenceError("Blocking architecture finding explicitly disclaims its verdict")
-        findings.append({
-            "kind": "model", "disposition": finding["disposition"],
-            "finding": {**finding, "evidence": evidence},
-        })
+            raise CausalEvidenceError(
+                "Blocking architecture finding explicitly disclaims its verdict"
+            )
+        findings.append(
+            {
+                "kind": "model",
+                "disposition": finding["disposition"],
+                "finding": {**finding, "evidence": evidence},
+            }
+        )
     return findings

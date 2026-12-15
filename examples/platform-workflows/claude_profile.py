@@ -52,34 +52,45 @@ def configure(graph):
     nodes = {node["id"]: node for node in result["nodes"] if node["id"] != "intake"}
     nodes["tests"]["name"] = "自动化回归"
     nodes["qa"]["name"] = "独立验收"
-    nodes["development"]["handoff_parameters"] = {"tests": {
-        "enabled": True,
-        "schema": {
-            "type": "object",
-            "required": ["visual_evidence"],
-            "additionalProperties": False,
-            "properties": {
-                "visual_evidence": {"type": "string", "enum": ["before_after", "not_applicable"]},
-                "before": {"type": "array", "items": {"type": "string"}},
-                "after": {"type": "array", "items": {"type": "string"}},
+    nodes["development"]["handoff_parameters"] = {
+        "tests": {
+            "enabled": True,
+            "schema": {
+                "type": "object",
+                "required": ["visual_evidence"],
+                "additionalProperties": False,
+                "properties": {
+                    "visual_evidence": {
+                        "type": "string",
+                        "enum": ["before_after", "not_applicable"],
+                    },
+                    "before": {"type": "array", "items": {"type": "string"}},
+                    "after": {"type": "array", "items": {"type": "string"}},
+                },
             },
-        },
-        "instructions": "涉及界面视觉或交互变化时填 before_after。before 和 after 只填同一场景和尺寸的一一配对 PNG，数量相同、顺序对应，并都列入 artifacts。只有改动后图的额外尺寸只放 artifacts。当前迭代仅修正文档或声明时，整项需求的视觉改动仍需同版配对。整项需求没有视觉改动时填写 not_applicable。",
-    }}
-    result.setdefault("input_choices", []).append({
-        "key": "delivery_confirmation",
-        "label": "交付确认",
-        "options": [
-            {"value": "manual", "label": "人工确认"},
-            {"value": "automatic", "label": "自动继续"},
-        ],
-    })
+            "instructions": "涉及界面视觉或交互变化时填 before_after。before 和 after 只填同一场景和尺寸的一一配对 PNG，数量相同、顺序对应，并都列入 artifacts。只有改动后图的额外尺寸只放 artifacts。当前迭代仅修正文档或声明时，整项需求的视觉改动仍需同版配对。整项需求没有视觉改动时填写 not_applicable。",
+        }
+    }
+    result.setdefault("input_choices", []).append(
+        {
+            "key": "delivery_confirmation",
+            "label": "交付确认",
+            "options": [
+                {"value": "manual", "label": "人工确认"},
+                {"value": "automatic", "label": "自动继续"},
+            ],
+        }
+    )
     nodes["approval"] = {
         "id": "approval",
         "name": "人工确认交付",
         "kind": "approval",
         "prompt": "核对自动化回归、架构审查和独立验收的同版证据，确认后允许交付。",
-        "skip_approval": {"parameter": "delivery_confirmation", "value": "automatic", "route": "next"},
+        "skip_approval": {
+            "parameter": "delivery_confirmation",
+            "value": "automatic",
+            "route": "next",
+        },
     }
     for node_id, label in (
         ("code_review", "架构审查"),

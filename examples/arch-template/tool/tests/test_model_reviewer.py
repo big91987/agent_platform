@@ -41,7 +41,7 @@ class ModelTransportTests(unittest.TestCase):
                                         limitations=[],
                                     )
                                 )
-                            }
+                            },
                         }
                     ],
                     "usage": {"total_tokens": 7},

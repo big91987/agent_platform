@@ -38,21 +38,28 @@ def git(root, *args):
 
 def candidate_paths(root, env=None):
     def paths(*args):
-        return set(subprocess.check_output(
-            ["git", "-C", str(root), "ls-files", "-z", *args],
-            env=env, timeout=60,
-        ).split(b"\0")) - {b""}
+        return set(
+            subprocess.check_output(
+                ["git", "-C", str(root), "ls-files", "-z", *args],
+                env=env,
+                timeout=60,
+            ).split(b"\0")
+        ) - {b""}
 
     tracked = paths("--cached")
     untracked = paths("--others", "--exclude-standard")
     # Platform command exports are local evidence. Already tracked paths
     # retain normal source semantics, even if their names match an export.
     untracked = {
-        name for name in untracked
-        if not re.fullmatch(rb"workflow-output/[a-f0-9]{32}/command-[1-9][0-9]*[.]log", name)
+        name
+        for name in untracked
+        if not re.fullmatch(
+            rb"workflow-output/[a-f0-9]{32}/command-[1-9][0-9]*[.]log", name
+        )
     }
     return sorted(
-        name for name in tracked | untracked
+        name
+        for name in tracked | untracked
         if name != b"harness-output" and not name.startswith(b"harness-output/")
     )
 
@@ -405,9 +412,12 @@ def resumable_group_failure(value, code, expected):
         "reached the maximum tool-request rounds without finishing",
     }
     return (
-        completed and failed
-        and not coverage.get("reused") and not coverage.get("waived")
-        and sorted(item["path"] for item in coverage.get("selected", [])) == sorted(expected)
+        completed
+        and failed
+        and not coverage.get("reused")
+        and not coverage.get("waived")
+        and sorted(item["path"] for item in coverage.get("selected", []))
+        == sorted(expected)
         and sorted(item["path"] for item in completed + failed) == sorted(expected)
         and all(item.get("reason") in reasons for item in failed)
     )
@@ -419,7 +429,10 @@ def same_resume_lineage(first, second):
     reused = (manifest.get("coverage") or {}).get("reused") or []
     return (
         manifest.get("parent_run_id") == parent["run_id"]
-        and all(manifest.get(key) == parent.get(key) for key in ("input", "execution", "repository"))
+        and all(
+            manifest.get(key) == parent.get(key)
+            for key in ("input", "execution", "repository")
+        )
         and sorted(reused, key=lambda item: item["path"])
         == sorted(parent["coverage"]["completed"], key=lambda item: item["path"])
     )
@@ -428,11 +441,26 @@ def same_resume_lineage(first, second):
 def cli_review(binary=None):
     source = trusted_source()
     argv = [
-        binary or install_ocr(), "review", "--format", "json", "--audience", "human",
-        "--from", source["base"], "--to", source["head"],
-        "--rule", str((STATE / "rules.json").resolve()),
-        "--effort", "low", "--concurrency", "2", "--timeout", "30",
-        "--max-tokens-budget", "0",
+        binary or install_ocr(),
+        "review",
+        "--format",
+        "json",
+        "--audience",
+        "human",
+        "--from",
+        source["base"],
+        "--to",
+        source["head"],
+        "--rule",
+        str((STATE / "rules.json").resolve()),
+        "--effort",
+        "low",
+        "--concurrency",
+        "2",
+        "--timeout",
+        "30",
+        "--max-tokens-budget",
+        "0",
     ]
     raw = OUTPUT / "raw.json"
     started = time.monotonic()
@@ -447,7 +475,9 @@ def cli_review(binary=None):
         raw.replace(OUTPUT / "raw-initial.json")
         raw.with_suffix(".stderr.log").replace(OUTPUT / "raw-initial.stderr.log")
         first = value
-        code, _ = run_tool([*argv, "--resume", first["session_id"]], raw, llm=True, timeout=remaining)
+        code, _ = run_tool(
+            [*argv, "--resume", first["session_id"]], raw, llm=True, timeout=remaining
+        )
         value, code = read_cli_result(raw, code)
         elapsed = time.monotonic() - started
         if not same_resume_lineage(first, value):

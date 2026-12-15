@@ -93,8 +93,13 @@ class SharedIntakeTest(unittest.TestCase):
         def read(path):
             if path == "repos/owner/repo/issues/7":
                 return self.issue_for(1)
-            self.assertEqual(path, "repos/owner/repo/actions/workflows/agent-platform-entry.yml")
-            return {"state": workflow_state, "path": ".github/workflows/agent-platform-entry.yml"}
+            self.assertEqual(
+                path, "repos/owner/repo/actions/workflows/agent-platform-entry.yml"
+            )
+            return {
+                "state": workflow_state,
+                "path": ".github/workflows/agent-platform-entry.yml",
+            }
 
         with patch("github_entry.github", side_effect=read):
             return self.submit(1)
@@ -117,7 +122,9 @@ class SharedIntakeTest(unittest.TestCase):
         self.clients[1].start_workflow.assert_called_once()
 
     def test_retired_legacy_rejects_while_github_workflow_is_active(self):
-        with self.assertRaisesRegex(ValueError, "still active or could not be verified"):
+        with self.assertRaisesRegex(
+            ValueError, "still active or could not be verified"
+        ):
             self.submit_with_retired_legacy(6, workflow_state="active")
         self.clients[1].start_workflow.assert_not_called()
 
@@ -215,7 +222,9 @@ class EventInputTest(unittest.TestCase):
 
         # GitHub emits opened plus labeled for each label on a new Issue.
         template = render_workflow("claude", "he-intake").decode()
-        types = template.split("  issues:", 1)[1].split("types: [", 1)[1].split("]", 1)[0]
+        types = (
+            template.split("  issues:", 1)[1].split("types: [", 1)[1].split("]", 1)[0]
+        )
         enabled = {name.strip() for name in types.split(",")}
         label = {"name": "harness-claude"}
         config = dict(self.config, issue_label=label["name"])
@@ -225,7 +234,8 @@ class EventInputTest(unittest.TestCase):
 
         def submissions(*events):
             return [
-                request for event in events
+                request
+                for event in events
                 if event["action"] in enabled
                 and (request := event_input(config, self.env, event)) is not None
             ]
@@ -340,7 +350,9 @@ class WorkspaceTest(unittest.TestCase):
 
             def git(*args):
                 return subprocess.check_output(
-                    ["git", "-C", str(upstream), *args], text=True, stderr=subprocess.PIPE
+                    ["git", "-C", str(upstream), *args],
+                    text=True,
+                    stderr=subprocess.PIPE,
                 ).strip()
 
             real_run(["git", "init", "-q", "-b", "main", str(upstream)], check=True)
@@ -388,10 +400,14 @@ class WorkspaceTest(unittest.TestCase):
             self.assertEqual(read(issue_a, "rev-parse", "HEAD"), first)
             self.assertEqual(read(issue_b, "rev-parse", "HEAD"), second)
             self.assertEqual(read(issue_b, "rev-parse", "HEAD^"), first)
-            self.assertEqual(read(issue_b, "config", "--get", "remote.origin.url"), remote)
+            self.assertEqual(
+                read(issue_b, "config", "--get", "remote.origin.url"), remote
+            )
             self.assertEqual(read(issue_b, "status", "--porcelain"), "")
             self.assertFalse((issue_b / ".git/objects/info/alternates").exists())
-            self.assertEqual(sum("clone" in argv and remote in argv for argv in calls), 1)
+            self.assertEqual(
+                sum("clone" in argv and remote in argv for argv in calls), 1
+            )
 
     def test_transport_reconfiguration_uses_real_local_checkout_only(self):
         import subprocess
@@ -804,9 +820,15 @@ class MaterialEntryTest(unittest.TestCase):
         from github_entry import issue_parameters
 
         for label, value in (("快速", "quick"), ("全量", "full")):
-            issue = {"number": 7, "body": "### 测试范围\r\n\r\n" + label + "\r\n\r\n### 备注\r\n正常"}
+            issue = {
+                "number": 7,
+                "body": "### 测试范围\r\n\r\n" + label + "\r\n\r\n### 备注\r\n正常",
+            }
             self.assertEqual(issue_parameters(issue, "owner/repo")["test_scope"], value)
-        for body in ("### 测试范围\n\n中等", "### 测试范围\n\n快速\n\n### 测试范围\n\n全量"):
+        for body in (
+            "### 测试范围\n\n中等",
+            "### 测试范围\n\n快速\n\n### 测试范围\n\n全量",
+        ):
             with self.assertRaises(ValueError):
                 issue_parameters({"number": 7, "body": body}, "owner/repo")
 
@@ -814,10 +836,20 @@ class MaterialEntryTest(unittest.TestCase):
         from github_entry import issue_parameters
 
         for label, value in (("人工确认", "manual"), ("自动继续", "automatic")):
-            issue = {"number": 7, "body": f"### 交付确认\r\n\r\n{label}\r\n\r\n### 备注\r\n内容"}
-            self.assertEqual(issue_parameters(issue, "owner/repo")["delivery_confirmation"], value)
-        self.assertNotIn("delivery_confirmation", issue_parameters({"number": 7}, "owner/repo"))
-        for body in ("### 交付确认\n\n未知", "### 交付确认\n自动继续\n### 交付确认\n人工确认"):
+            issue = {
+                "number": 7,
+                "body": f"### 交付确认\r\n\r\n{label}\r\n\r\n### 备注\r\n内容",
+            }
+            self.assertEqual(
+                issue_parameters(issue, "owner/repo")["delivery_confirmation"], value
+            )
+        self.assertNotIn(
+            "delivery_confirmation", issue_parameters({"number": 7}, "owner/repo")
+        )
+        for body in (
+            "### 交付确认\n\n未知",
+            "### 交付确认\n自动继续\n### 交付确认\n人工确认",
+        ):
             with self.subTest(body=body), self.assertRaises(ValueError):
                 issue_parameters({"number": 7, "body": body}, "owner/repo")
 

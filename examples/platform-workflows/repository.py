@@ -173,7 +173,13 @@ def ignore_run_command_logs(workspace, run_id):
     # The platform exports prior command output here for local inspection.
     # Keep those exact Run-local logs out of Git-based candidate selection.
     exclude = Path(
-        git(workspace, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude")
+        git(
+            workspace,
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "info/exclude",
+        )
     )
     if exclude.is_symlink() or exclude.parent.is_symlink():
         raise ValueError("Git local exclude path must not be a symlink")
@@ -312,11 +318,26 @@ def check_publish_files(workspace, exclude_runtime=False):
     if exclude_runtime:
         from architecture_review import load_candidate_runtime
 
-        names = [os.fsdecode(path) for path in load_candidate_runtime().candidate_paths(workspace)]
+        names = [
+            os.fsdecode(path)
+            for path in load_candidate_runtime().candidate_paths(workspace)
+        ]
     else:
-        names = subprocess.check_output(
-            ["git", "-C", str(workspace), "ls-files", "-co", "--exclude-standard", "-z"]
-        ).decode().split("\0")
+        names = (
+            subprocess.check_output(
+                [
+                    "git",
+                    "-C",
+                    str(workspace),
+                    "ls-files",
+                    "-co",
+                    "--exclude-standard",
+                    "-z",
+                ]
+            )
+            .decode()
+            .split("\0")
+        )
     for name in set(filter(None, names)):
         file = workspace / name
         if not file.exists():
@@ -416,8 +437,10 @@ class InvalidQAEvidence(ValueError):
 class ExecutableQACopies(InvalidQAEvidence):
     def __init__(self, copies):
         self.copies = copies
-        super().__init__("Executable QA text (Git 100755); remove execute bits from: "
-                         + ", ".join(sorted(copies)[:20]))
+        super().__init__(
+            "Executable QA text (Git 100755); remove execute bits from: "
+            + ", ".join(sorted(copies)[:20])
+        )
 
 
 def package_qa_text(workspace, name, oid):
@@ -428,33 +451,46 @@ def package_qa_text(workspace, name, oid):
     try:
         parent = directory(path.parent)
         try:
-            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            fd = os.open(
+                path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent
+            )
         finally:
             os.close(parent)
         with os.fdopen(fd, "rb") as source:
             info = os.fstat(fd)
-            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                    or info.st_uid != os.geteuid() or info.st_mode & 0o7000
-                    or not 0 < info.st_size <= 5 * 1024 * 1024):
-                raise InvalidQAEvidence("Use an independent plain text copy for: " + name)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or info.st_uid != os.geteuid()
+                or info.st_mode & 0o7000
+                or not 0 < info.st_size <= 5 * 1024 * 1024
+            ):
+                raise InvalidQAEvidence(
+                    "Use an independent plain text copy for: " + name
+                )
             data = source.read(info.st_size + 1)
             if hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() != oid:
                 raise InvalidQAEvidence("QA attachment changed during handoff: " + name)
             check_publish_blob(name, data)
             os.fchmod(fd, stat.S_IMODE(info.st_mode) & ~0o111)
     except OSError as error:
-        raise InvalidQAEvidence("Could not open a safe QA text copy: " + name) from error
+        raise InvalidQAEvidence(
+            "Could not open a safe QA text copy: " + name
+        ) from error
     print(json.dumps({"qa_text_execute_bits_removed": name, "blob": oid}))
 
 
 def latest_development_handoff(steps):
-    return next((
-        step["result"]
-        for step in reversed(steps)
-        if step.get("node_id", step.get("node")) == "development"
-        and step.get("status") == "completed"
-        and (step.get("result") or {}).get("route") == "next"
-    ), {})
+    return next(
+        (
+            step["result"]
+            for step in reversed(steps)
+            if step.get("node_id", step.get("node")) == "development"
+            and step.get("status") == "completed"
+            and (step.get("result") or {}).get("route") == "next"
+        ),
+        {},
+    )
 
 
 def visual_screenshot_pairs(result):
@@ -463,8 +499,13 @@ def visual_screenshot_pairs(result):
     if mode in (None, "not_applicable"):
         return
     before, after = params.get("before"), params.get("after")
-    if (mode != "before_after" or not isinstance(before, list)
-            or not isinstance(after, list) or not before or len(before) != len(after)):
+    if (
+        mode != "before_after"
+        or not isinstance(before, list)
+        or not isinstance(after, list)
+        or not before
+        or len(before) != len(after)
+    ):
         raise ValueError(
             "Visual delivery requires paired before and after screenshots. "
             "Only matching pairs belong in before and after; put supplemental images in artifacts."
@@ -486,24 +527,38 @@ def verify_visual_evidence(workspace, run, tree, screenshot_tree, result):
     declared = set(result.get("artifacts", []))
     seen = set()
     for name in before + after:
-        if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9/._-]+[.]png", name)
-                or not name.startswith(directory + "/") or Path(name).as_posix() != name
-                or ".." in Path(name).parts or name not in declared):
+        if (
+            not isinstance(name, str)
+            or not re.fullmatch(r"[A-Za-z0-9/._-]+[.]png", name)
+            or not name.startswith(directory + "/")
+            or Path(name).as_posix() != name
+            or ".." in Path(name).parts
+            or name not in declared
+        ):
             raise ValueError("Screenshots must be PNG files in the delivery handoff")
         if name in seen:
             raise ValueError("Before and after screenshots must be distinct files")
         seen.add(name)
-        entry = git(workspace, "--literal-pathspecs", "ls-tree", screenshot_tree, "--", name)
+        entry = git(
+            workspace, "--literal-pathspecs", "ls-tree", screenshot_tree, "--", name
+        )
         if not entry.startswith("100644 blob "):
             raise ValueError("Screenshot missing from the reviewed candidate: " + name)
-        output = subprocess.check_output(["git", "-C", str(workspace), "show", f"{screenshot_tree}:{name}"])
+        output = subprocess.check_output(
+            ["git", "-C", str(workspace), "show", f"{screenshot_tree}:{name}"]
+        )
         if not output.startswith(b"\x89PNG\r\n\x1a\n"):
             raise ValueError("Screenshot is not a PNG: " + name)
-        if not {
-            f"https://raw.githubusercontent.com/{repo_name}/{branch}/{name}",
-            f"https://github.com/{repo_name}/blob/{branch}/{name}?raw=true",
-        } & embedded:
-            raise ValueError("Embed each delivered screenshot directly in the PR body: " + name)
+        if (
+            not {
+                f"https://raw.githubusercontent.com/{repo_name}/{branch}/{name}",
+                f"https://github.com/{repo_name}/blob/{branch}/{name}?raw=true",
+            }
+            & embedded
+        ):
+            raise ValueError(
+                "Embed each delivered screenshot directly in the PR body: " + name
+            )
 
 
 def verify_reviewed_tree(workspace, run, tree, *, pr_ready=True):
@@ -562,7 +617,9 @@ def verify_reviewed_tree(workspace, run, tree, *, pr_ready=True):
     entries = set()
     executable = {}
     problems = {}
-    files = git(workspace, "--literal-pathspecs", "ls-tree", "-rlz", tree, "--", directory)
+    files = git(
+        workspace, "--literal-pathspecs", "ls-tree", "-rlz", tree, "--", directory
+    )
     for entry in files.split("\0"):
         if entry:
             metadata, name = entry.split("\t", 1)
@@ -588,16 +645,27 @@ def verify_reviewed_tree(workspace, run, tree, *, pr_ready=True):
 
     invalid = []
     copies = {}
-    previous = {name for step in qa_steps[:-1]
-                for name in (step.get("result") or {}).get("artifacts", [])}
+    previous = {
+        name
+        for step in qa_steps[:-1]
+        for name in (step.get("result") or {}).get("artifacts", [])
+    }
     for name in sorted(latest_artifacts):
         if not qa_artifact_allowed(name):
-            invalid.append(name + ": use a supported file in this task's docs, e.g. script.sh.txt")
-        elif (name in executable and name not in previous and name.startswith(directory + "/qa/")
-              and Path(name).suffix.lower() in (".txt", ".log")):
+            invalid.append(
+                name + ": use a supported file in this task's docs, e.g. script.sh.txt"
+            )
+        elif (
+            name in executable
+            and name not in previous
+            and name.startswith(directory + "/qa/")
+            and Path(name).suffix.lower() in (".txt", ".log")
+        ):
             copies[name] = executable[name]
         elif name not in entries:
-            invalid.append(name + ": " + problems.get(name, "missing from Git candidate"))
+            invalid.append(
+                name + ": " + problems.get(name, "missing from Git candidate")
+            )
     if invalid:
         raise InvalidQAEvidence("Invalid QA attachments: " + "; ".join(invalid[:20]))
     evidence = set()
@@ -639,7 +707,9 @@ def verify_reviewed_tree(workspace, run, tree, *, pr_ready=True):
         )
     if copies:
         if not copies.keys() <= added_evidence:
-            raise InvalidQAEvidence("Previously reviewed evidence must not be executable (Git 100755)")
+            raise InvalidQAEvidence(
+                "Previously reviewed evidence must not be executable (Git 100755)"
+            )
         raise ExecutableQACopies(copies)
     if pr_ready and pr not in entries:
         raise InvalidQAEvidence("Missing or invalid delivery document: " + pr)
@@ -667,7 +737,9 @@ def publish(workspace, run, scoped_docs=False, materials=False, reviewed_source=
         )
     if scoped_docs and not reviewed_source:
         delivery_artifacts(workspace, run)
-    elif not scoped_docs:  # Frozen installations keep their previous path contract until upgraded.
+    elif (
+        not scoped_docs
+    ):  # Frozen installations keep their previous path contract until upgraded.
         for name in ("docs/workflow/qa.md", "docs/workflow/pr.md"):
             if not (workspace / name).is_file():
                 raise ValueError("Missing delivery artifact: " + name)
@@ -706,8 +778,15 @@ def publish(workspace, run, scoped_docs=False, materials=False, reviewed_source=
     }
 
 
-def regression_input(workspace, run, command, *, change_context=None,
-                     previous=None, reviewed_source=False):
+def regression_input(
+    workspace,
+    run,
+    command,
+    *,
+    change_context=None,
+    previous=None,
+    reviewed_source=False,
+):
     """Read one candidate per boundary, including for legacy and attachment comparisons."""
     from architecture_review import load_candidate_runtime
 
@@ -740,10 +819,15 @@ def regression_input(workspace, run, command, *, change_context=None,
             mode, _, raw_path = entry.partition(b"\t")
             path = os.fsdecode(raw_path)
             review_note = not legacy and re.fullmatch(
-                re.escape(directory) + r"/development/review-evidence-[a-zA-Z0-9_-]+[.]md", path
+                re.escape(directory)
+                + r"/development/review-evidence-[a-zA-Z0-9_-]+[.]md",
+                path,
             )
-            if ((path in reports or review_note or path in release_files)
-                    and mode.startswith(b"100644 blob ") and not (workspace / path).is_symlink()):
+            if (
+                (path in reports or review_note or path in release_files)
+                and mode.startswith(b"100644 blob ")
+                and not (workspace / path).is_symlink()
+            ):
                 files.pop(path, None)
             else:
                 retained.append(entry)
@@ -757,7 +841,9 @@ def regression_input(workspace, run, command, *, change_context=None,
             return wanted, seq
         if reviewed_source:
             try:
-                attachments = verify_reviewed_tree(workspace, run, candidate, pr_ready=False)
+                attachments = verify_reviewed_tree(
+                    workspace, run, candidate, pr_ready=False
+                )
             except (KeyError, ValueError, subprocess.CalledProcessError):
                 attachments = ()
             if attachments and key(release_files=attachments) == wanted:
@@ -774,11 +860,19 @@ def previous_regression(run):
         receipt = step.get("connector_receipt")
         result = step.get("result")
         seq = step.get("seq")
-        if (step.get("status") != "completed" or type(seq) is not int or seq <= 0
-                or not isinstance(result, dict) or result.get("route") != "next"
-                or not isinstance(receipt, dict) or receipt.get("kind") != "command"
-                or type(receipt.get("exit_code")) is not int or receipt["exit_code"] != 0
-                or not isinstance(receipt.get("log"), dict) or receipt["log"].get("truncated") is not False):
+        if (
+            step.get("status") != "completed"
+            or type(seq) is not int
+            or seq <= 0
+            or not isinstance(result, dict)
+            or result.get("route") != "next"
+            or not isinstance(receipt, dict)
+            or receipt.get("kind") != "command"
+            or type(receipt.get("exit_code")) is not int
+            or receipt["exit_code"] != 0
+            or not isinstance(receipt.get("log"), dict)
+            or receipt["log"].get("truncated") is not False
+        ):
             return None
         try:
             header = json.loads(receipt["output"].splitlines()[0])
@@ -788,7 +882,11 @@ def previous_regression(run):
             if header["mode"] == "executed":
                 return (digest, seq) if expected in (None, (digest, seq)) else None
             origin = header.get("original_seq")
-            if header["mode"] != "reused" or type(origin) is not int or not 0 < origin < seq:
+            if (
+                header["mode"] != "reused"
+                or type(origin) is not int
+                or not 0 < origin < seq
+            ):
                 return None
             if expected and expected != (digest, origin):
                 return None
@@ -809,20 +907,39 @@ def failed_regression_for_recheck(run):
             step.get("status") == "completed"
             and (step.get("result") or {}).get("route") == "failed"
             and receipt.get("kind") == "command"
-            and type(exit_code) is int and exit_code > 0
+            and type(exit_code) is int
+            and exit_code > 0
             and (receipt.get("log") or {}).get("truncated") is False
-            and isinstance(output, str) and output.strip()
+            and isinstance(output, str)
+            and output.strip()
         ):
             return step["seq"], output
         break
-    raise ValueError("Host browser recheck requires the latest fixed regression to have a retained failure")
+    raise ValueError(
+        "Host browser recheck requires the latest fixed regression to have a retained failure"
+    )
 
 
-def run_tests(workspace, run, command, base="main", *, reuse_pass=False,
-              quick_command=None, incremental=False, reviewed_source=False):
+def run_tests(
+    workspace,
+    run,
+    command,
+    base="main",
+    *,
+    reuse_pass=False,
+    quick_command=None,
+    incremental=False,
+    reviewed_source=False,
+):
     started = time.monotonic()
-    scope = "incremental" if incremental else (run.get("parameters") or {}).get("test_scope", "full")
-    if scope not in ("quick", "full", "incremental") or (scope == "incremental" and not incremental):
+    scope = (
+        "incremental"
+        if incremental
+        else (run.get("parameters") or {}).get("test_scope", "full")
+    )
+    if scope not in ("quick", "full", "incremental") or (
+        scope == "incremental" and not incremental
+    ):
         raise ValueError("Test scope must be quick or full")
     if scope == "quick":
         if quick_command is None:
@@ -836,7 +953,9 @@ def run_tests(workspace, run, command, base="main", *, reuse_pass=False,
     ):
         raise ValueError("Fixed test command must be a non-empty argv array")
     if reviewed_source:
-        visual_screenshot_pairs(latest_development_handoff(run.get("previous_results", [])))
+        visual_screenshot_pairs(
+            latest_development_handoff(run.get("previous_results", []))
+        )
         check_publish_files(workspace, exclude_runtime=True)
     pending = subprocess.run(
         ["git", "-C", str(workspace), "rev-parse", "--verify", "MERGE_HEAD"],
@@ -856,8 +975,10 @@ def run_tests(workspace, run, command, base="main", *, reuse_pass=False,
         else []
     )
     change_context = {}
-    if incremental and any(step.get("node_id", step.get("node")) == "prepare"
-                           for step in run.get("previous_results", [])):
+    if incremental and any(
+        step.get("node_id", step.get("node")) == "prepare"
+        for step in run.get("previous_results", [])
+    ):
         from architecture_review import prepared_head
 
         baseline = prepared_head(run)
@@ -870,18 +991,35 @@ def run_tests(workspace, run, command, base="main", *, reuse_pass=False,
     if reuse_pass and not conflicts:
         prepared = time.monotonic()
         digest, original = regression_input(
-            workspace, run, command, change_context=change_context,
-            previous=previous_regression(run), reviewed_source=reviewed_source,
+            workspace,
+            run,
+            command,
+            change_context=change_context,
+            previous=previous_regression(run),
+            reviewed_source=reviewed_source,
         )
-        print(json.dumps({
-            "fixed_test_input": digest,
-            "preflight_ms": round((prepared - started) * 1000),
-            "fingerprint_ms": round((time.monotonic() - prepared) * 1000),
-            "mode": "reused" if original else "executed",
-            **({"test_scope": scope} if quick_command is not None or incremental else {}),
-            **({"original_seq": original} if original else {}),
-            **({"base_commit": change_context["HARNESS_BASE_COMMIT"]} if change_context else {}),
-        }), flush=True)
+        print(
+            json.dumps(
+                {
+                    "fixed_test_input": digest,
+                    "preflight_ms": round((prepared - started) * 1000),
+                    "fingerprint_ms": round((time.monotonic() - prepared) * 1000),
+                    "mode": "reused" if original else "executed",
+                    **(
+                        {"test_scope": scope}
+                        if quick_command is not None or incremental
+                        else {}
+                    ),
+                    **({"original_seq": original} if original else {}),
+                    **(
+                        {"base_commit": change_context["HARNESS_BASE_COMMIT"]}
+                        if change_context
+                        else {}
+                    ),
+                }
+            ),
+            flush=True,
+        )
         if original:
             return 0
     elif quick_command is not None or incremental:
@@ -916,7 +1054,9 @@ def run_tests(workspace, run, command, base="main", *, reuse_pass=False,
         finished = time.monotonic()
         timing = {"command_ms": round((finished - launched) * 1000)}
         if code == 0:
-            after, _ = regression_input(workspace, run, command, change_context=change_context)
+            after, _ = regression_input(
+                workspace, run, command, change_context=change_context
+            )
             timing["recheck_ms"] = round((time.monotonic() - finished) * 1000)
         # Timing is diagnostic only. It never changes input matching or the exit status.
         print("\n" + json.dumps({"fixed_test_timing": timing}), flush=True)
@@ -944,7 +1084,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "operation",
-        choices=["prepare", "publish", "verify", "browser-recheck", "check-qa", "check-reviewed", "review-feedback"],
+        choices=[
+            "prepare",
+            "publish",
+            "verify",
+            "browser-recheck",
+            "check-qa",
+            "check-reviewed",
+            "review-feedback",
+        ],
     )
     parser.add_argument("--repository")
     parser.add_argument("--reviewed-source", action="store_true")
@@ -978,8 +1126,12 @@ def main():
         try:
             candidate = load_candidate_runtime().candidate_commit
             try:
-                verify_reviewed_tree(Path.cwd(), run, candidate(),
-                                     pr_ready=args.operation == "check-reviewed")
+                verify_reviewed_tree(
+                    Path.cwd(),
+                    run,
+                    candidate(),
+                    pr_ready=args.operation == "check-reviewed",
+                )
             except ExecutableQACopies as error:
                 if args.operation != "check-qa":
                     raise
@@ -1007,17 +1159,26 @@ def main():
             raise ValueError("Fixed test argv required")
         raise SystemExit(
             run_tests(
-                workspace, run, json.loads(args.test_command), args.base,
+                workspace,
+                run,
+                json.loads(args.test_command),
+                args.base,
                 reuse_pass=args.reuse_passed_tests,
-                quick_command=json.loads(args.quick_test_command) if args.quick_test_command else None,
+                quick_command=json.loads(args.quick_test_command)
+                if args.quick_test_command
+                else None,
                 incremental=args.incremental,
                 reviewed_source=args.reviewed_source,
             )
         )
     if args.operation == "browser-recheck":
         command = json.loads(args.test_command or "null")
-        if not isinstance(command, list) or not command or any(
-            not isinstance(arg, str) or not arg or "\0" in arg for arg in command
+        if (
+            not isinstance(command, list)
+            or not command
+            or any(
+                not isinstance(arg, str) or not arg or "\0" in arg for arg in command
+            )
         ):
             raise ValueError("Fixed browser recheck argv required")
         try:
@@ -1026,12 +1187,16 @@ def main():
             print(error, file=sys.stderr)
             raise SystemExit(2) from None
         verify_material(workspace, run)
-        print(json.dumps({"mode": "browser-recheck", "source_test_seq": seq}), flush=True)
+        print(
+            json.dumps({"mode": "browser-recheck", "source_test_seq": seq}), flush=True
+        )
         environment = dict(os.environ)
         environment.pop("GH_TOKEN", None)
-        raise SystemExit(subprocess.run(
-            command, cwd=workspace, input=failed_output, text=True, env=environment
-        ).returncode)
+        raise SystemExit(
+            subprocess.run(
+                command, cwd=workspace, input=failed_output, text=True, env=environment
+            ).returncode
+        )
     result = (
         prepare(workspace, run, args.base, args.task_docs)
         if args.operation == "prepare"
@@ -1057,8 +1222,12 @@ def main():
         from development_browser import project_environment
 
         setup = subprocess.run(
-            json.loads(args.development_setup_json), cwd=workspace, env=project_environment(),
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            json.loads(args.development_setup_json),
+            cwd=workspace,
+            env=project_environment(),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
         )
         if setup.returncode:
             sys.stderr.buffer.write(setup.stdout[-12_000:])

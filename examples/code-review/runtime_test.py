@@ -69,13 +69,21 @@ class ReviewResultTest(unittest.TestCase):
         covered = {"path": "app.go", "item_id": "a", "fingerprint": "old"}
         pending = {"path": "ui.js", "item_id": "b", "fingerprint": "new"}
         m["coverage"].update(
-            selected=[covered, pending], completed=[covered],
-            failed=[dict(pending, reason="reached the maximum tool-request rounds without finishing")],
+            selected=[covered, pending],
+            completed=[covered],
+            failed=[
+                dict(
+                    pending,
+                    reason="reached the maximum tool-request rounds without finishing",
+                )
+            ],
         )
         second = copy.deepcopy(first)
         second["status"] = "complete"
         second["manifest"].update(terminal_state="complete", parent_run_id=sid)
-        second["manifest"]["coverage"].update(completed=[pending], reused=[covered], failed=[])
+        second["manifest"]["coverage"].update(
+            completed=[pending], reused=[covered], failed=[]
+        )
         for case in ("valid", "wrong-parent", "wrong-reuse", "different-failure"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as folder:
                 output = Path(folder)
@@ -83,9 +91,13 @@ class ReviewResultTest(unittest.TestCase):
                 if case == "wrong-parent":
                     resumed["manifest"]["parent_run_id"] = "other"
                 if case == "wrong-reuse":
-                    resumed["manifest"]["coverage"]["reused"][0]["fingerprint"] = "changed"
+                    resumed["manifest"]["coverage"]["reused"][0]["fingerprint"] = (
+                        "changed"
+                    )
                 if case == "different-failure":
-                    initial["manifest"]["coverage"]["failed"][0]["reason"] = "model unavailable"
+                    initial["manifest"]["coverage"]["failed"][0]["reason"] = (
+                        "model unavailable"
+                    )
                 calls = []
 
                 def execute(args, destination, **kwargs):
@@ -95,19 +107,29 @@ class ReviewResultTest(unittest.TestCase):
                     destination.with_suffix(".stderr.log").write_text("native log")
                     return 0, 1.0
 
-                source = {"base": "a" * 40, "head": "b" * 40, "expected": ["app.go", "ui.js"], "files": {}}
+                source = {
+                    "base": "a" * 40,
+                    "head": "b" * 40,
+                    "expected": ["app.go", "ui.js"],
+                    "files": {},
+                }
                 with (
-                    patch.object(runtime, "STATE", output), patch.object(runtime, "OUTPUT", output),
+                    patch.object(runtime, "STATE", output),
+                    patch.object(runtime, "OUTPUT", output),
                     patch.object(runtime, "trusted_source", return_value=source),
                     patch.object(runtime, "candidate_snapshot", return_value={}),
                     patch.object(runtime, "run_tool", side_effect=execute),
                 ):
                     (output / "source.json").write_text(json.dumps(source))
-                    self.assertEqual(runtime.cli_review(binary="ocr"), 0 if case == "valid" else 20)
+                    self.assertEqual(
+                        runtime.cli_review(binary="ocr"), 0 if case == "valid" else 20
+                    )
                 self.assertEqual(len(calls), 1 if case == "different-failure" else 2)
                 if len(calls) == 2:
                     self.assertEqual(calls[1][-2:], ["--resume", sid])
-                    self.assertEqual(json.loads((output / "raw-initial.json").read_text()), initial)
+                    self.assertEqual(
+                        json.loads((output / "raw-initial.json").read_text()), initial
+                    )
 
     def test_exit_zero_does_not_accept_partial_coverage(self):
         value = self.envelope()
@@ -226,12 +248,24 @@ class CandidateAndDelegateTest(unittest.TestCase):
             (root / directory).mkdir(parents=True)
             (root / tracked).write_text("versioned fixture")
             git(root, "add", tracked)
-            git(root, "-c", "user.name=fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "base")
+            git(
+                root,
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=fixture@localhost",
+                "commit",
+                "-qm",
+                "base",
+            )
             before = candidate_snapshot(root)
             (root / export).write_text("private platform log")
             candidate = candidate_commit(root)
             self.assertEqual(candidate_snapshot(root), before)
-            self.assertEqual(git(root, "ls-tree", "-r", "--name-only", candidate), (tracked + "\n").encode())
+            self.assertEqual(
+                git(root, "ls-tree", "-r", "--name-only", candidate),
+                (tracked + "\n").encode(),
+            )
             (root / tracked).write_text("modified versioned fixture")
             self.assertNotEqual(candidate_snapshot(root), before)
 

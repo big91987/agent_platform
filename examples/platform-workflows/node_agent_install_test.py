@@ -266,10 +266,14 @@ class NodeAgentInstallTest(unittest.TestCase):
     def test_disabling_agent_timeouts_only_updates_the_future_graph(self):
         self.run_install()
         current = self.api.objects["workflows"][0]
-        self.api.runs.append({
-            "id": "live", "status": "running", "workflow_id": current["id"],
-            "definition": copy.deepcopy(current),
-        })
+        self.api.runs.append(
+            {
+                "id": "live",
+                "status": "running",
+                "workflow_id": current["id"],
+                "definition": copy.deepcopy(current),
+            }
+        )
         original_run = copy.deepcopy(self.api.runs[0])
         self.api.writes.clear()
         self.run_install("--upgrade", "--disable-agent-timeouts")
@@ -291,10 +295,14 @@ class NodeAgentInstallTest(unittest.TestCase):
 
     def test_disabling_command_timeouts_preserves_github_deadlines(self):
         self.run_install()
-        previous = {c["id"]: c["timeout_seconds"] for c in self.api.objects["connectors"]}
+        previous = {
+            c["id"]: c["timeout_seconds"] for c in self.api.objects["connectors"]
+        }
         self.run_install("--upgrade", "--disable-command-timeouts")
         for connector in self.api.objects["connectors"]:
-            timeout = -1 if connector["kind"] == "command" else previous[connector["id"]]
+            timeout = (
+                -1 if connector["kind"] == "command" else previous[connector["id"]]
+            )
             self.assertEqual(connector["timeout_seconds"], timeout)
         self.api.writes.clear()
         self.run_install("--upgrade")
@@ -562,38 +570,64 @@ class NodeAgentInstallTest(unittest.TestCase):
         for name in ("inspect_project.py", "model_reviewer.py"):
             (arch / name).write_text("")
         profile = ("--template", "claude-delivery", "--arch-tool-root", str(arch))
-        self.run_install(*profile,
-            "--development-browser-command-json", '{"default":["make","browser"],"390":["make","narrow"]}',
-            "--development-setup-command-json", '["make","browser-deps"]')
+        self.run_install(
+            *profile,
+            "--development-browser-command-json",
+            '{"default":["make","browser"],"390":["make","narrow"]}',
+            "--development-setup-command-json",
+            '["make","browser-deps"]',
+        )
         graph = self.api.objects["workflows"][0]
         nodes = {n["id"]: n for n in graph["nodes"]}
         self.assertNotIn("browser_recheck", nodes)
-        self.assertEqual(nodes["qa"]["agent"]["tool_servers"], nodes["development"]["agent"]["tool_servers"])
-        self.assertEqual(nodes["development"]["agent"]["tool_servers"][0]["tools"], ["run"])
+        self.assertEqual(
+            nodes["qa"]["agent"]["tool_servers"],
+            nodes["development"]["agent"]["tool_servers"],
+        )
+        self.assertEqual(
+            nodes["development"]["agent"]["tool_servers"][0]["tools"], ["run"]
+        )
         self.assertEqual(
             nodes["development"]["handoff_parameters"]["tests"]["schema"]["required"],
             ["visual_evidence"],
         )
         self.assertNotIn("handoff_parameters", nodes["qa"])
-        prepare = next(c for c in self.api.objects["connectors"] if c["name"].endswith(" · prepare"))
+        prepare = next(
+            c
+            for c in self.api.objects["connectors"]
+            if c["name"].endswith(" · prepare")
+        )
         self.assertIn("--development-setup-json", prepare["args"])
         first = copy.deepcopy(graph)
         self.run_install(*profile, "--upgrade")
         self.assertEqual(first, self.api.objects["workflows"][0])
 
-        scope = {"default": ["make", "browser"], "page": {
-            "command": ["make", "private-runner-arg"], "description": "只验证受影响的页面",
-        }}
-        self.run_install(*profile, "--upgrade", "--development-browser-command-json", json.dumps(scope))
+        scope = {
+            "default": ["make", "browser"],
+            "page": {
+                "command": ["make", "private-runner-arg"],
+                "description": "只验证受影响的页面",
+            },
+        }
+        self.run_install(
+            *profile,
+            "--upgrade",
+            "--development-browser-command-json",
+            json.dumps(scope),
+        )
         after = copy.deepcopy(self.api.objects["workflows"][0])
         for node in after["nodes"]:
             if node["id"] in {"development", "qa"}:
-                self.assertIn(scope["page"]["description"], node["agent"]["instructions"])
+                self.assertIn(
+                    scope["page"]["description"], node["agent"]["instructions"]
+                )
                 self.assertNotIn("private-runner-arg", node["agent"]["instructions"])
         self.run_install(*profile, "--upgrade")
         self.assertEqual(self.api.objects["workflows"][0], after)
-        self.assertEqual(json.loads(self.manifest.read_text())["development_environment"]["browser"], scope)
-
+        self.assertEqual(
+            json.loads(self.manifest.read_text())["development_environment"]["browser"],
+            scope,
+        )
 
     def test_claude_profile_keeps_roles_and_needs_no_trellis_or_browser(self):
         role = self.root / "skills/batch-grill-me"
@@ -652,8 +686,11 @@ class NodeAgentInstallTest(unittest.TestCase):
         self.assertEqual(review["failure_exit_codes"], [10])
         self.assertNotIn("review_feedback", nodes)
         self.assertEqual(
-            {(edge["route"], edge["target"]) for edge in graph["edges"]
-             if edge["source"] == "code_review"},
+            {
+                (edge["route"], edge["target"])
+                for edge in graph["edges"]
+                if edge["source"] == "code_review"
+            },
             {("next", "qa"), ("failed", "development")},
         )
 

@@ -29,7 +29,9 @@ def render_workflow(template, runner_label):
     if template not in TEMPLATE_FILES:
         raise ValueError("Choose legacy, sandbox or claude Issue entry")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}", runner_label):
-        raise ValueError("Runner label must use letters, digits, hyphens or underscores")
+        raise ValueError(
+            "Runner label must use letters, digits, hyphens or underscores"
+        )
     source = Path(__file__).with_name(TEMPLATE_FILES[template]).read_bytes()
     default = b"    runs-on: [self-hosted, macOS, ARM64, he-full]\n"
     if source.count(default) != 1:
@@ -37,12 +39,17 @@ def render_workflow(template, runner_label):
     if runner_label == DEFAULT_RUNNER_LABEL:
         return source
     return source.replace(
-        default, f"    runs-on: [self-hosted, macOS, ARM64, '{runner_label}']\n".encode()
+        default,
+        f"    runs-on: [self-hosted, macOS, ARM64, '{runner_label}']\n".encode(),
     )
 
 
 def install(
-    project, repository, upgrade=False, template="legacy", runner_label=DEFAULT_RUNNER_LABEL,
+    project,
+    repository,
+    upgrade=False,
+    template="legacy",
+    runner_label=DEFAULT_RUNNER_LABEL,
     incremental_only=False,
 ):
     if incremental_only and template != "claude":
@@ -142,7 +149,9 @@ def install_claude_form(project, upgrade, incremental_only=False):
     source = Path(__file__).with_name("claude-issue.yml").read_bytes()
     if incremental_only:
         source, removed = re.subn(
-            rb"(?ms)^  - type: dropdown\n    id: test_scope\n.*?(?=^  - type: )", b"", source,
+            rb"(?ms)^  - type: dropdown\n    id: test_scope\n.*?(?=^  - type: )",
+            b"",
+            source,
         )
         if removed != 1:
             raise ValueError("Expected one managed test scope field")
@@ -203,16 +212,18 @@ def main():
     parser.add_argument("--project", type=Path, required=True)
     parser.add_argument("--repository", required=True)
     parser.add_argument("--upgrade", action="store_true")
-    parser.add_argument(
-        "--template", choices=TEMPLATE_FILES, default="legacy"
-    )
+    parser.add_argument("--template", choices=TEMPLATE_FILES, default="legacy")
     parser.add_argument("--runner-label", default=DEFAULT_RUNNER_LABEL)
     parser.add_argument("--incremental-only", action="store_true")
     args = parser.parse_args()
     print(
         "Installed"
         if install(
-            args.project, args.repository, args.upgrade, args.template, args.runner_label,
+            args.project,
+            args.repository,
+            args.upgrade,
+            args.template,
+            args.runner_label,
             args.incremental_only,
         )
         else "Unchanged"

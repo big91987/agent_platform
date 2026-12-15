@@ -132,7 +132,8 @@ class GitHubInstallTest(unittest.TestCase):
             for suffix in ("entry", "sandbox-entry", "claude-entry"):
                 workflow = root / f".github/workflows/agent-platform-{suffix}.yml"
                 self.assertIn(
-                    "runs-on: [self-hosted, macOS, ARM64, 'he-intake']", workflow.read_text()
+                    "runs-on: [self-hosted, macOS, ARM64, 'he-intake']",
+                    workflow.read_text(),
                 )
             with self.assertRaisesRegex(ValueError, "Runner label"):
                 install(root, "owner/repo", runner_label="intake, he-full")

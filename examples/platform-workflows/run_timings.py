@@ -52,7 +52,12 @@ def agent_times(records, start, end):
             if item["tool"].endswith("-development-browser__run"):
                 args = item.get("arguments", {})
                 name = args.get("scope", "default") if isinstance(args, dict) else None
-                scope = name if isinstance(name, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", name) else "?"
+                scope = (
+                    name
+                    if isinstance(name, str)
+                    and re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", name)
+                    else "?"
+                )
             pending[key] = (instant(event["created_at"]), scope)
         elif kind == "item.completed" and key in pending:
             at, scope = pending.pop(key)
@@ -61,8 +66,13 @@ def agent_times(records, start, end):
                 continue
             intervals.append((left, right))
             if scope:
-                browser.append(dict(scope=scope, elapsed_ms=milliseconds(left, right),
-                                    exit_code=browser_exit(item.get("result"))))
+                browser.append(
+                    dict(
+                        scope=scope,
+                        elapsed_ms=milliseconds(left, right),
+                        exit_code=browser_exit(item.get("result")),
+                    )
+                )
     # A synchronous tool can overlap other calls. Count the occupied interval once.
     cursor, seconds = start, 0
     for left, right in sorted(intervals):
@@ -73,9 +83,12 @@ def agent_times(records, start, end):
     if type(duration) is not int or not 0 <= duration <= milliseconds(start, end):
         duration = None
     return dict(
-        tool_calls=len(intervals), unfinished_calls=len(pending),
-        tools_ms=round(seconds * 1000), browser=browser,
-        result_count=len(api), api_ms=duration,
+        tool_calls=len(intervals),
+        unfinished_calls=len(pending),
+        tools_ms=round(seconds * 1000),
+        browser=browser,
+        result_count=len(api),
+        api_ms=duration,
     )
 
 
@@ -105,7 +118,11 @@ def regression_times(receipt):
             return result
         timing = footer.get("fixed_test_timing") if isinstance(footer, dict) else None
         for key in ("command_ms", "recheck_ms"):
-            if isinstance(timing, dict) and type(timing.get(key)) is int and timing[key] >= 0:
+            if (
+                isinstance(timing, dict)
+                and type(timing.get(key)) is int
+                and timing[key] >= 0
+            ):
                 result[key] = timing[key]
     return result
 
@@ -117,8 +134,12 @@ def measure(client, run_id):
     rows = []
     for step in run["steps"]:
         start, end = instant(step["created_at"]), instant(step["updated_at"])
-        row = dict(seq=step["seq"], node=step["node_id"], status=step["status"],
-                   elapsed_ms=milliseconds(start, end))
+        row = dict(
+            seq=step["seq"],
+            node=step["node_id"],
+            status=step["status"],
+            elapsed_ms=milliseconds(start, end),
+        )
         route = (step.get("result") or {}).get("route")
         if route in ("next", "failed"):
             row["route"] = route

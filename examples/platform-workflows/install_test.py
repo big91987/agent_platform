@@ -297,7 +297,9 @@ class RoleInstructionsTest(unittest.TestCase):
         command = "make verify-change"
         for stage in ("requirements", "design", "development", "qa"):
             with self.subTest(stage=stage):
-                rendered = install.stage_instructions(stage, common, command, "claude-delivery")
+                rendered = install.stage_instructions(
+                    stage, common, command, "claude-delivery"
+                )
                 self.assertEqual(rendered.count(command), 1)
 
     def test_collaboration_fixture_does_not_inherit_software_delivery_contract(self):

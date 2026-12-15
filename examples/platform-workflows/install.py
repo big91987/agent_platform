@@ -67,16 +67,25 @@ def browser_commands(value):
     commands = json.loads(value)
     if isinstance(commands, list):
         return {"default": verification_command(value)}
-    if not isinstance(commands, dict) or "default" not in commands or any(
-        not re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", scope) for scope in commands
+    if (
+        not isinstance(commands, dict)
+        or "default" not in commands
+        or any(not re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", scope) for scope in commands)
     ):
         raise ValueError("Browser commands must include a default scope")
     for entry in commands.values():
         if isinstance(entry, dict):
             text = entry.get("description")
-            if (set(entry) != {"command", "description"} or not isinstance(text, str)
-                    or not text.strip() or len(text) > 160 or not text.isprintable()):
-                raise ValueError("A described browser scope needs a command and a short, single-line description")
+            if (
+                set(entry) != {"command", "description"}
+                or not isinstance(text, str)
+                or not text.strip()
+                or len(text) > 160
+                or not text.isprintable()
+            ):
+                raise ValueError(
+                    "A described browser scope needs a command and a short, single-line description"
+                )
             entry = entry["command"]
         verification_command(json.dumps(entry))
     return commands
@@ -356,12 +365,16 @@ def check_upgrade_runs(api, installation):
 def disable_agent_timeouts(installation, key):
     saved = installation.data["objects"].get(key)
     if not installation.upgrade or not saved:
-        raise ValueError("Disabling Agent timeouts requires an installed workflow and --upgrade")
+        raise ValueError(
+            "Disabling Agent timeouts requires an installed workflow and --upgrade"
+        )
     graph = copy.deepcopy(saved["spec"])
     for node in graph["nodes"]:
         if node["kind"] == "agent":
             if not node.get("agent"):
-                raise ValueError("Disabling Agent timeouts requires inline Agent configuration")
+                raise ValueError(
+                    "Disabling Agent timeouts requires inline Agent configuration"
+                )
             node["agent"]["turn_timeout_seconds"] = 0
             node["execution_timeout_seconds"] = 0
     # Only the editable workflow revision is written. Run snapshots,
@@ -408,17 +421,28 @@ def main():
         help='Optional quick verification argv; e.g. ["make", "verify-quick"].',
     )
     parser.add_argument(
-        "--incremental-only", action=argparse.BooleanOptionalAction, default=None,
+        "--incremental-only",
+        action=argparse.BooleanOptionalAction,
+        default=None,
         help="Use one project-owned incremental command and change-scoped architecture review for Claude delivery.",
     )
     parser.add_argument(
         "--browser-recheck-command-json",
         help=argparse.SUPPRESS,
     )
-    parser.add_argument("--development-browser-command-json", help="Fixed browser checks for development and QA, with optional per-scope descriptions")
-    parser.add_argument("--project-browser-source", type=Path,
-                        help="Provision locked npm packages and Chromium from this trusted project checkout at install time")
-    parser.add_argument("--development-setup-command-json", help="Prepare the project development workspace before Agents start")
+    parser.add_argument(
+        "--development-browser-command-json",
+        help="Fixed browser checks for development and QA, with optional per-scope descriptions",
+    )
+    parser.add_argument(
+        "--project-browser-source",
+        type=Path,
+        help="Provision locked npm packages and Chromium from this trusted project checkout at install time",
+    )
+    parser.add_argument(
+        "--development-setup-command-json",
+        help="Prepare the project development workspace before Agents start",
+    )
     parser.add_argument(
         "--test-timeout-seconds",
         type=int,
@@ -471,11 +495,14 @@ def main():
         help="Per-turn Agent execution limit in seconds (0 disables); preserve on upgrade",
     )
     parser.add_argument(
-        "--disable-agent-timeouts", action="store_true",
+        "--disable-agent-timeouts",
+        action="store_true",
         help="Disable Agent turn and continuation time limits on the installed workflow for future Runs",
     )
     parser.add_argument(
-        "--disable-command-timeouts", action=argparse.BooleanOptionalAction, default=None,
+        "--disable-command-timeouts",
+        action=argparse.BooleanOptionalAction,
+        default=None,
         help="Disable the deadline applied to local command Connectors",
     )
     browser_skill = parser.add_mutually_exclusive_group()
@@ -566,12 +593,17 @@ def main():
         test_command = verification_command(args.test_command_json or '["npm", "test"]')
         quick_command = (
             verification_command(args.quick_test_command_json)
-            if args.quick_test_command_json else None
+            if args.quick_test_command_json
+            else None
         )
         if quick_command is not None and quick_command == test_command:
-            raise ValueError("quick verification and full verification must use distinct commands")
+            raise ValueError(
+                "quick verification and full verification must use distinct commands"
+            )
         if args.browser_recheck_command_json is not None:
-            raise ValueError("Use project browser commands in the development and QA nodes; new workflows do not create a recheck node")
+            raise ValueError(
+                "Use project browser commands in the development and QA nodes; new workflows do not create a recheck node"
+            )
         if not 1 <= args.test_timeout_seconds <= 1800:
             raise ValueError("test timeout must be 1–1800 seconds")
     except ValueError as error:
@@ -700,17 +732,26 @@ def main():
             .get("token_env", args.token_env)
         )
     prior_graph = installation.data["objects"].get(workflow_key, {}).get("spec", {})
-    prior_test_args = installation.data["objects"].get("connector-tests", {}).get("spec", {}).get("args", [])
+    prior_test_args = (
+        installation.data["objects"]
+        .get("connector-tests", {})
+        .get("spec", {})
+        .get("args", [])
+    )
     incremental = args.incremental_only
     if incremental is None:
         incremental = "--incremental" in prior_test_args
     if incremental:
         if args.template != "claude-delivery" or quick_command is not None:
-            parser.error("--incremental-only needs Claude delivery and exactly one test command")
+            parser.error(
+                "--incremental-only needs Claude delivery and exactly one test command"
+            )
         if args.test_command_json is None:
             if "--incremental" not in prior_test_args:
                 parser.error("--incremental-only requires --test-command-json")
-            test_command = verification_command(prior_test_args[prior_test_args.index("--test-command") + 1])
+            test_command = verification_command(
+                prior_test_args[prior_test_args.index("--test-command") + 1]
+            )
     if args.authorized_user is None:
         authorization_graph = prior_graph or installation.data["objects"].get(
             "workflow", {}
@@ -728,56 +769,84 @@ def main():
     development_environment = installation.data.get("development_environment", {})
     browser_command = (
         browser_commands(args.development_browser_command_json)
-        if args.development_browser_command_json is not None else development_environment.get("browser")
+        if args.development_browser_command_json is not None
+        else development_environment.get("browser")
     )
     setup_command = (
         verification_command(args.development_setup_command_json)
-        if args.development_setup_command_json else development_environment.get("setup")
+        if args.development_setup_command_json
+        else development_environment.get("setup")
     )
     browser_runtime = development_environment.get("runtime")
     if args.project_browser_source:
         if args.development_setup_command_json:
-            parser.error("Choose a prebuilt browser environment or a workspace setup command")
+            parser.error(
+                "Choose a prebuilt browser environment or a workspace setup command"
+            )
         setup_command = None
     if setup_command and browser_runtime:
         parser.error("The prebuilt browser environment already prepares the workspace")
-    if browser_command or setup_command or browser_runtime or args.project_browser_source:
-        if (args.template != "claude-delivery" or not browser_command
-                or not (setup_command or browser_runtime or args.project_browser_source)):
-            parser.error("Configure Claude project browser commands and their environment together")
+    if (
+        browser_command
+        or setup_command
+        or browser_runtime
+        or args.project_browser_source
+    ):
+        if (
+            args.template != "claude-delivery"
+            or not browser_command
+            or not (setup_command or browser_runtime or args.project_browser_source)
+        ):
+            parser.error(
+                "Configure Claude project browser commands and their environment together"
+            )
     if args.project_browser_source:
         from browser_runtime import provision_runtime
+
         destination = args.manifest.resolve().parent / "project-browser"
         if destination.is_relative_to(root):
-            parser.error("The prebuilt browser environment must be outside task workspaces")
-        provisioned = provision_runtime(args.project_browser_source.resolve(strict=True), destination)
+            parser.error(
+                "The prebuilt browser environment must be outside task workspaces"
+            )
+        provisioned = provision_runtime(
+            args.project_browser_source.resolve(strict=True), destination
+        )
         # Keep frozen commands compatible with upgrades while registering the
         # new package lock in the same administrator-owned runtime directory.
         browser_runtime = browser_runtime or str(provisioned)
     elif browser_runtime:
         from browser_runtime import check_runtime
+
         check_runtime(Path(browser_runtime))
     graph_template = (
         "software-delivery" if args.template == "claude-delivery" else args.template
     )
     graph = json.loads((HERE / (graph_template + ".json")).read_text())
     if quick_command is not None:
-        graph["input_choices"] = [{
-            "key": "test_scope",
-            "label": "测试范围",
-            "options": [
-                {"value": "full", "label": "全量"},
-                {"value": "quick", "label": "快速"},
-            ],
-        }]
+        graph["input_choices"] = [
+            {
+                "key": "test_scope",
+                "label": "测试范围",
+                "options": [
+                    {"value": "full", "label": "全量"},
+                    {"value": "quick", "label": "快速"},
+                ],
+            }
+        ]
     if args.template == "claude-delivery":
         from claude_profile import configure, review_connector
 
-        if not browser_command and any(n["id"] == "browser_recheck" for n in prior_graph.get("nodes", [])):
-            parser.error("Configure the project browser for development and QA before upgrading this legacy workflow")
+        if not browser_command and any(
+            n["id"] == "browser_recheck" for n in prior_graph.get("nodes", [])
+        ):
+            parser.error(
+                "Configure the project browser for development and QA before upgrading this legacy workflow"
+            )
         graph = configure(graph)
         if setup_command or browser_runtime:
-            next(node for node in graph["nodes"] if node["id"] == "prepare")["name"] = "准备分支和研发环境"
+            next(node for node in graph["nodes"] if node["id"] == "prepare")["name"] = (
+                "准备分支和研发环境"
+            )
     previous_nodes = {node["id"]: node for node in prior_graph.get("nodes", [])}
     prior_configs = {}
     for node in graph["nodes"]:
@@ -817,16 +886,36 @@ def main():
     browser = None
     development_browser = None
     if browser_command:
-        development_browser = installation.apply("tool-servers", "development-browser", {
-            "id": args.prefix + "-development-browser", "enabled": True,
-            "name": args.prefix + " · 项目浏览器测试",
-            "connection": {"command": sys.executable, "args": [
-                str(HERE / "development_browser.py"), "--workspace-root", str(root),
-                "--command-json", json.dumps(browser_command), "--timeout", str(args.test_timeout_seconds),
-                *(["--browser-runtime", browser_runtime] if browser_runtime else []),
-            ], "env_vars": ["PATH"]},
-        })
-        api.call("POST", "/api/tool-servers/" + development_browser["id"] + "/discover", {})
+        development_browser = installation.apply(
+            "tool-servers",
+            "development-browser",
+            {
+                "id": args.prefix + "-development-browser",
+                "enabled": True,
+                "name": args.prefix + " · 项目浏览器测试",
+                "connection": {
+                    "command": sys.executable,
+                    "args": [
+                        str(HERE / "development_browser.py"),
+                        "--workspace-root",
+                        str(root),
+                        "--command-json",
+                        json.dumps(browser_command),
+                        "--timeout",
+                        str(args.test_timeout_seconds),
+                        *(
+                            ["--browser-runtime", browser_runtime]
+                            if browser_runtime
+                            else []
+                        ),
+                    ],
+                    "env_vars": ["PATH"],
+                },
+            },
+        )
+        api.call(
+            "POST", "/api/tool-servers/" + development_browser["id"] + "/discover", {}
+        )
     if args.template != "claude-delivery":
         browser = install_shared_browser(
             api,
@@ -897,10 +986,13 @@ def main():
             "seed_dir": "",
         }
         if development_browser and role in ("development", "qa"):
-            node["agent"]["tool_servers"] = [{
-                "server_id": development_browser["id"], "tools": ["run"],
-                "approvals": {"run": "auto"},
-            }]
+            node["agent"]["tool_servers"] = [
+                {
+                    "server_id": development_browser["id"],
+                    "tools": ["run"],
+                    "approvals": {"run": "auto"},
+                }
+            ]
             node["agent"]["instructions"] += (
                 "\n\n工作区已准备项目浏览器依赖。需要验证网页时，直接调用「项目浏览器测试」的 run，"
                 f"可选 scope 为 {browser_scope_guide(browser_command)}。显式选择能验证本次操作的最小范围。"
@@ -919,7 +1011,8 @@ def main():
         node["continuation_limit"] = 3
         node["execution_timeout_seconds"] = (
             previous_nodes[node["id"]].get("execution_timeout_seconds", 0)
-            if node["id"] in previous_nodes else 14400
+            if node["id"] in previous_nodes
+            else 14400
         )
     if args.template == "claude-delivery":
         review_command, review_refs = review_connector(
@@ -965,9 +1058,12 @@ def main():
                 command = review_command
                 spec["timeout_seconds"] = 1800
                 spec["failure_exit_codes"] = [10]
-            prior_timeout = installation.data["objects"].get(
-                "connector-" + role, {}
-            ).get("spec", {}).get("timeout_seconds")
+            prior_timeout = (
+                installation.data["objects"]
+                .get("connector-" + role, {})
+                .get("spec", {})
+                .get("timeout_seconds")
+            )
             if args.disable_command_timeouts or (
                 args.disable_command_timeouts is None and prior_timeout == -1
             ):
@@ -1019,8 +1115,12 @@ def main():
             if role not in ("tests", "code_review", "qa_check", "publish_check"):
                 spec["env_refs"]["GH_TOKEN"] = args.token_env
         connector = installation.apply("connectors", "connector-" + role, spec)
-        if role in ("code_review", "qa_check", "publish_check") and connector.get("failure_exit_codes") != [10]:
-            raise ValueError("Update the platform to support selective failure exits before installing this workflow")
+        if role in ("code_review", "qa_check", "publish_check") and connector.get(
+            "failure_exit_codes"
+        ) != [10]:
+            raise ValueError(
+                "Update the platform to support selective failure exits before installing this workflow"
+            )
         connectors[role] = connector["id"]
         api.call("POST", "/api/connectors/" + connectors[role] + "/check", {})
     graph["context_version"] = 2
@@ -1040,7 +1140,10 @@ def main():
         graph,
     )
     if browser_command:
-        installation.data["development_environment"] = {"browser": browser_command, "setup": setup_command}
+        installation.data["development_environment"] = {
+            "browser": browser_command,
+            "setup": setup_command,
+        }
         if browser_runtime:
             installation.data["development_environment"]["runtime"] = browser_runtime
         installation.save()

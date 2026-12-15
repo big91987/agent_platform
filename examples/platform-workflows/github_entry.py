@@ -40,8 +40,9 @@ def issue_parameters(issue, repository):
         re.MULTILINE | re.DOTALL,
     )
     parameters = {"issue_number": str(issue["number"])}
-    scopes = re.findall(r"^### 测试范围[ \t]*\r?\n(.*?)(?=^#{1,6} |\Z)", body,
-                        re.MULTILINE | re.DOTALL)
+    scopes = re.findall(
+        r"^### 测试范围[ \t]*\r?\n(.*?)(?=^#{1,6} |\Z)", body, re.MULTILINE | re.DOTALL
+    )
     if scopes:
         scope = {"快速": "quick", "全量": "full"}.get(scopes[0].strip())
         if len(scopes) != 1 or scope is None:
@@ -49,12 +50,17 @@ def issue_parameters(issue, repository):
         parameters["test_scope"] = scope
     confirmation = re.findall(
         r"^### 交付确认[ \t]*\r?\n(.*?)(?=^#{1,6} |\Z)",
-        body, re.MULTILINE | re.DOTALL,
+        body,
+        re.MULTILINE | re.DOTALL,
     )
     if confirmation:
-        choice = {"人工确认": "manual", "自动继续": "automatic"}.get(confirmation[0].strip())
+        choice = {"人工确认": "manual", "自动继续": "automatic"}.get(
+            confirmation[0].strip()
+        )
         if len(confirmation) != 1 or choice is None:
-            raise ValueError("Choose exactly one delivery confirmation: 人工确认 or 自动继续")
+            raise ValueError(
+                "Choose exactly one delivery confirmation: 人工确认 or 自动继续"
+            )
         parameters["delivery_confirmation"] = choice
     if opened:
         if len(opened) != 1 or len(blocks) != 1:
@@ -200,9 +206,15 @@ def prepare_workspace(config, issue_id):
     cache = state / "checkout.git"
     git_remote = [
         "git",
-        *(["-c", "http.proxy=" + config["git_proxy"]] if config.get("git_proxy") else []),
-        "-c", "credential.helper=",
-        "-c", "credential.helper=!gh auth git-credential",
+        *(
+            ["-c", "http.proxy=" + config["git_proxy"]]
+            if config.get("git_proxy")
+            else []
+        ),
+        "-c",
+        "credential.helper=",
+        "-c",
+        "credential.helper=!gh auth git-credential",
     ]
     with (state / "checkout.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -211,7 +223,12 @@ def prepare_workspace(config, issue_id):
         if cache.exists():
             cached_remote = subprocess.check_output(
                 [
-                    "git", "--git-dir", str(cache), "config", "--local", "--get",
+                    "git",
+                    "--git-dir",
+                    str(cache),
+                    "config",
+                    "--local",
+                    "--get",
                     "remote.origin.url",
                 ],
                 text=True,
@@ -220,21 +237,38 @@ def prepare_workspace(config, issue_id):
                 raise ValueError("GitHub checkout cache belongs to another repository")
             subprocess.run(
                 [
-                    *git_remote, "--git-dir", str(cache), "fetch", "--no-tags",
-                    "origin", f"+refs/heads/{base}:refs/heads/{base}",
+                    *git_remote,
+                    "--git-dir",
+                    str(cache),
+                    "fetch",
+                    "--no-tags",
+                    "origin",
+                    f"+refs/heads/{base}:refs/heads/{base}",
                 ],
-                check=True, capture_output=True,
+                check=True,
+                capture_output=True,
             )
         else:
             # A failed first download leaves no cache for a future Issue to reuse.
-            with tempfile.TemporaryDirectory(prefix=".checkout-", dir=state) as temporary:
+            with tempfile.TemporaryDirectory(
+                prefix=".checkout-", dir=state
+            ) as temporary:
                 bare = Path(temporary) / "repo.git"
                 subprocess.run(
                     [
-                        *git_remote, "clone", "--bare", "--single-branch",
-                        "--no-tags", "--branch", base, "--", remote, str(bare),
+                        *git_remote,
+                        "clone",
+                        "--bare",
+                        "--single-branch",
+                        "--no-tags",
+                        "--branch",
+                        base,
+                        "--",
+                        remote,
+                        str(bare),
                     ],
-                    check=True, capture_output=True,
+                    check=True,
+                    capture_output=True,
                 )
                 bare.rename(cache)
         # Copy local objects so neither the cache nor another Issue can change
@@ -243,15 +277,26 @@ def prepare_workspace(config, issue_id):
             checkout = Path(temporary) / "checkout"
             subprocess.run(
                 [
-                    "git", "clone", "--local", "--no-hardlinks", "--dissociate",
-                    "--single-branch", "--no-tags", "--branch", base, "--",
-                    str(cache), str(checkout),
+                    "git",
+                    "clone",
+                    "--local",
+                    "--no-hardlinks",
+                    "--dissociate",
+                    "--single-branch",
+                    "--no-tags",
+                    "--branch",
+                    base,
+                    "--",
+                    str(cache),
+                    str(checkout),
                 ],
-                check=True, capture_output=True,
+                check=True,
+                capture_output=True,
             )
             subprocess.run(
                 ["git", "-C", str(checkout), "remote", "set-url", "origin", remote],
-                check=True, capture_output=True,
+                check=True,
+                capture_output=True,
             )
             configure_transport(config, checkout)
             checkout.rename(directory)
@@ -408,7 +453,9 @@ def forward(
                 or legacy.get("state") != "disabled_manually"
                 or legacy.get("path") != ".github/workflows/agent-platform-entry.yml"
             ):
-                raise ValueError("The legacy entry is still active or could not be verified")
+                raise ValueError(
+                    "The legacy entry is still active or could not be verified"
+                )
         else:
             if (peer.get("issue_label") == "harness-claude") == is_claude:
                 raise ValueError(
