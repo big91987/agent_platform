@@ -647,8 +647,9 @@ def publish(workspace, run, scoped_docs=False, materials=False, reviewed_source=
     }
 
 
-def regression_input(workspace, run, command, *, include_review_evidence=False,
-                     change_context=None, release_files=()):
+def regression_input(workspace, run, command, *, change_context=None,
+                     previous=None, reviewed_source=False):
+    """Read one candidate per boundary, including for legacy and attachment comparisons."""
     from architecture_review import load_candidate_runtime
 
     runtime = load_candidate_runtime()
@@ -672,44 +673,69 @@ def regression_input(workspace, run, command, *, include_review_evidence=False,
     )
     if change_context:
         fingerprint["change_context"] = change_context
-    for entry in entries[:]:
-        mode, _, raw_path = entry.partition(b"\t")
-        path = os.fsdecode(raw_path)
-        review_evidence = not include_review_evidence and re.fullmatch(
-            re.escape(directory) + r"/development/review-evidence-[a-zA-Z0-9_-]+[.]md", path
-        )
-        if (path in reports or review_evidence or path in release_files) and mode.startswith(b"100644 blob ") and not (workspace / path).is_symlink():
-            fingerprint["files"].pop(path, None)
-            entries.remove(entry)
-    data = json.dumps(fingerprint, sort_keys=True).encode()
-    return hashlib.sha256(data + b"\0" + b"\0".join(entries)).hexdigest()
+
+    def key(*, legacy=False, release_files=()):
+        files = fingerprint["files"].copy()
+        retained = []
+        for entry in entries:
+            mode, _, raw_path = entry.partition(b"\t")
+            path = os.fsdecode(raw_path)
+            review_note = not legacy and re.fullmatch(
+                re.escape(directory) + r"/development/review-evidence-[a-zA-Z0-9_-]+[.]md", path
+            )
+            if ((path in reports or review_note or path in release_files)
+                    and mode.startswith(b"100644 blob ") and not (workspace / path).is_symlink()):
+                files.pop(path, None)
+            else:
+                retained.append(entry)
+        data = json.dumps({**fingerprint, "files": files}, sort_keys=True).encode()
+        return hashlib.sha256(data + b"\0" + b"\0".join(retained)).hexdigest()
+
+    digest = key()
+    if previous:
+        wanted, seq = previous
+        if wanted == digest or wanted == key(legacy=True):
+            return wanted, seq
+        if reviewed_source:
+            try:
+                attachments = verify_reviewed_tree(workspace, run, candidate, pr_ready=False)
+            except (KeyError, ValueError, subprocess.CalledProcessError):
+                attachments = ()
+            if attachments and key(release_files=attachments) == wanted:
+                return wanted, seq
+    return digest, None
 
 
-def previous_regression(run, digest, legacy_digest=None):
+def previous_regression(run):
+    """Follow consecutive reuse receipts back to a successful command in this Run."""
+    expected = None
     for step in reversed(run.get("previous_results", [])):
         if step.get("node_id") != "tests":
             continue
-        receipt = step.get("connector_receipt") or {}
-        if (
-            step.get("status") != "completed"
-            or (step.get("result") or {}).get("route") != "next"
-            or receipt.get("kind") != "command"
-            or receipt.get("exit_code") != 0
-            or (receipt.get("log") or {}).get("truncated") is not False
-        ):
-            break
+        receipt = step.get("connector_receipt")
+        result = step.get("result")
+        seq = step.get("seq")
+        if (step.get("status") != "completed" or type(seq) is not int or seq <= 0
+                or not isinstance(result, dict) or result.get("route") != "next"
+                or not isinstance(receipt, dict) or receipt.get("kind") != "command"
+                or type(receipt.get("exit_code")) is not int or receipt["exit_code"] != 0
+                or not isinstance(receipt.get("log"), dict) or receipt["log"].get("truncated") is not False):
+            return None
         try:
             header = json.loads(receipt["output"].splitlines()[0])
-            if header.get("fixed_test_input") and header["fixed_test_input"] in (digest, legacy_digest):
-                seq = step["seq"]
-                if header.get("mode") == "executed" and type(seq) is int and seq > 0:
-                    return seq
-                origin = header.get("original_seq")
-                if header.get("mode") == "reused" and type(origin) is int and 0 < origin < seq:
-                    return origin
+            digest = header["fixed_test_input"]
+            if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+                return None
+            if header["mode"] == "executed":
+                return (digest, seq) if expected in (None, (digest, seq)) else None
+            origin = header.get("original_seq")
+            if header["mode"] != "reused" or type(origin) is not int or not 0 < origin < seq:
+                return None
+            if expected and expected != (digest, origin):
+                return None
+            expected = (digest, origin)
         except (AttributeError, IndexError, KeyError, TypeError, ValueError):
-            pass
-        break
+            return None
     return None
 
 
@@ -780,32 +806,12 @@ def run_tests(workspace, run, command, base="main", *, reuse_pass=False,
             "HARNESS_BASE_COMMIT": baseline,
             "HARNESS_TASK_DOCUMENTS": task_docs(run),
         }
-    digest = (
-        regression_input(workspace, run, command, change_context=change_context)
-        if reuse_pass and not conflicts else None
-    )
-    if digest:
-        original = previous_regression(run, digest)
-        if not original:
-            legacy_digest = regression_input(
-                workspace, run, command, include_review_evidence=True, change_context=change_context,
-            )
-            original = previous_regression(run, digest, legacy_digest)
-        if not original and reviewed_source:
-            from architecture_review import load_candidate_runtime
-
-            try:
-                candidate = load_candidate_runtime().candidate_commit(workspace)
-                release_files = verify_reviewed_tree(workspace, run, candidate, pr_ready=False)
-            except (KeyError, ValueError, subprocess.CalledProcessError):
-                release_files = ()
-            if release_files:
-                filtered = regression_input(
-                    workspace, run, command, release_files=release_files, change_context=change_context,
-                )
-                original = previous_regression(run, filtered)
-                if original:
-                    digest = filtered
+    digest = None
+    if reuse_pass and not conflicts:
+        digest, original = regression_input(
+            workspace, run, command, change_context=change_context,
+            previous=previous_regression(run), reviewed_source=reviewed_source,
+        )
         print(json.dumps({
             "fixed_test_input": digest,
             "mode": "reused" if original else "executed",
@@ -842,10 +848,10 @@ def run_tests(workspace, run, command, base="main", *, reuse_pass=False,
     code = subprocess.run(
         command, cwd=workspace, stdin=subprocess.DEVNULL, env=environment
     ).returncode
-    if code == 0 and digest and regression_input(
-        workspace, run, command, change_context=change_context,
-    ) != digest:
-        raise ValueError("Fixed regression inputs changed during execution")
+    if code == 0 and digest:
+        after, _ = regression_input(workspace, run, command, change_context=change_context)
+        if after != digest:
+            raise ValueError("Fixed regression inputs changed during execution")
     return code
 
 

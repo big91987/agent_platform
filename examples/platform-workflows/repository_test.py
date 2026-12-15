@@ -119,6 +119,48 @@ class RepositoryTest(unittest.TestCase):
         verify()
         self.assertEqual(record.read_text(), "xxx")
 
+    def test_fixed_test_reuse_verifies_original_and_latest_result(self):
+        marker = self.root / "command"
+        command = [sys.executable, "-c", f"from pathlib import Path; Path({str(marker)!r}).touch()"]
+
+        def verify(*previous):
+            self.run["previous_results"] = list(previous)
+            marker.unlink(missing_ok=True)
+            with contextlib.redirect_stdout(io.StringIO()) as stream:
+                self.assertEqual(repo.run_tests(self.workspace, self.run, command, reuse_pass=True), 0)
+            output = stream.getvalue()
+            header = json.loads(output.splitlines()[0])
+            self.assertEqual(marker.exists(), header["mode"] == "executed")
+            return {"seq": len(previous) + 1, "node_id": "tests", "status": "completed",
+                    "result": {"route": "next"}, "connector_receipt": {"kind": "command",
+                    "exit_code": 0, "log": {"truncated": False}, "output": output}}
+
+        first = verify()
+        reused = verify(first)
+        self.assertFalse(marker.exists())
+        again = verify(first, reused)
+        self.assertFalse(marker.exists())
+        self.assertEqual(json.loads(again["connector_receipt"]["output"])["original_seq"], 1)
+        # A reuse pointer is not evidence when the actual command receipt is unavailable.
+        verify(reused)
+        self.assertTrue(marker.exists())
+        verify(dict(first, status="failed"), reused)
+        self.assertTrue(marker.exists())
+        verify(first, dict(reused, result={"route": "failed"}))
+        self.assertTrue(marker.exists())
+        for partial in ({"exit_code": False}, {"log": "missing"}, {"log": {"truncated": True}}):
+            verify(dict(first, connector_receipt={**first["connector_receipt"], **partial}), reused)
+            self.assertTrue(marker.exists())
+        for bad in ("[]", "null", "{}"):
+            broken = dict(reused["connector_receipt"], output=bad)
+            verify(first, dict(reused, connector_receipt=broken))
+            self.assertTrue(marker.exists())
+
+    def test_fixed_tests_still_recheck_inputs_after_the_command(self):
+        command = [sys.executable, "-c", 'from pathlib import Path; Path("README.md").write_text("mutated")']
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, "inputs changed"):
+            repo.run_tests(self.workspace, self.run, command, reuse_pass=True)
+
     def test_visual_handoff_is_checked_before_running_fixed_tests(self):
         self.run["previous_results"] = [{
             "node_id": "development", "status": "completed", "result": {
