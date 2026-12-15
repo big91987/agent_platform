@@ -1,5 +1,7 @@
 # 平台内 Workflow 交付计划
 
+> 2026-12-15 Model Relay [#236](https://github.com/big91987/model-relay/pull/236) 已按原入口改进 Go 增量回归。五个可缩小范围的需求各取一个通过版本，Go 顶层用例合计从 1186 减到 483，命令墙钟从 48:55 降到 19:28，节约 29:27（60.2%）。 共享写入、权限与无法判断的改动保持整包。该数字只计 Go 命令，见[历史回放记录](workflows-verification.md#go-impact-20261215)。
+
 > 2026-12-15 第二轮五个需求已独立验收、合入并关单。提单至 PR 中位 8 分 58 秒，至合入中位 10 分 05 秒。五单没有达到 5 分钟，主要长延迟来自隔离 Git 和交付附件问题。修复已通过隔离验证，仍需观察同类实单。[逐单时间与历史复用](workflows-verification.md#delivery-rechecks-20261215) · [下一步](cc-role-workflow-plan.md#delivery-rechecks-20261215)。
 
 > 2026-12-15 已复核五单的重复测试。先补齐页面定向用例的导出与恢复验证，再减少研发和独立 QA 额外跑的公共旅程。保留固定回归和独立验收。见[改造与验收计划](cc-role-workflow-plan.md#repeat-tests-20261215)和[用时核对](workflows-verification.md#repeat-tests-20261215)。

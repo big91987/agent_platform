@@ -1,5 +1,7 @@
 # 节点独立配置实施计划
 
+> 2026-12-15 [#236](https://github.com/big91987/model-relay/pull/236) 已在项目的 make verify-change 内决定 Relay 整包或关联用例。同一个回执列出实际执行范围，点名用例缺失、跳过和失败均阻断。研发、独立 QA、平台配置和既有 Run 均保持原状，见[真实入口和失败对照](workflows-verification.md#go-impact-20261215)。
+
 > 2026-12-15 已在 8797 修订 42 应用分角色选测提示和 QA 文本交接校验。第二轮五个需求均完成独立验收并合入，首次 PR 前没有额外跑完整控制台。已查明同一角色的三组同参重复调用之间都有文件变更，保留这些复验。平台按运行记录区分测试实跑与原回执复用，详见[实测和边界](workflows-verification.md#delivery-rechecks-20261215)。
 
 > 2026-12-15 已区分研发自测、正式增量回归和独立 QA 的实操责任。下一步让角色调用工具前看清实际范围，并用相同候选验证定向用例能捕获原错误。无需新增节点。见[分工与验证](cc-role-workflow-plan.md#repeat-tests-20261215)和[五单证据](workflows-verification.md#repeat-tests-20261215)。
