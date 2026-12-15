@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -412,6 +413,40 @@ class InvalidQAEvidence(ValueError):
     pass
 
 
+class ExecutableQACopies(InvalidQAEvidence):
+    def __init__(self, copies):
+        self.copies = copies
+        super().__init__("Executable QA text (Git 100755); remove execute bits from: "
+                         + ", ".join(sorted(copies)[:20]))
+
+
+def package_qa_text(workspace, name, oid):
+    """Strip inherited execute bits on a freshly added, declared data copy only."""
+    from report_publication import directory
+
+    path = workspace / name
+    try:
+        parent = directory(path.parent)
+        try:
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        finally:
+            os.close(parent)
+        with os.fdopen(fd, "rb") as source:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or info.st_uid != os.geteuid() or info.st_mode & 0o7000
+                    or not 0 < info.st_size <= 5 * 1024 * 1024):
+                raise InvalidQAEvidence("Use an independent plain text copy for: " + name)
+            data = source.read(info.st_size + 1)
+            if hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() != oid:
+                raise InvalidQAEvidence("QA attachment changed during handoff: " + name)
+            check_publish_blob(name, data)
+            os.fchmod(fd, stat.S_IMODE(info.st_mode) & ~0o111)
+    except OSError as error:
+        raise InvalidQAEvidence("Could not open a safe QA text copy: " + name) from error
+    print(json.dumps({"qa_text_execute_bits_removed": name, "blob": oid}))
+
+
 def latest_development_handoff(steps):
     return next((
         step["result"]
@@ -525,12 +560,21 @@ def verify_reviewed_tree(workspace, run, tree, *, pr_ready=True):
         raise ValueError("Missing completed QA handoff after the current code review")
     latest_artifacts = set(qa_steps[-1]["result"].get("artifacts", []))
     entries = set()
+    executable = {}
+    problems = {}
     files = git(workspace, "--literal-pathspecs", "ls-tree", "-rlz", tree, "--", directory)
     for entry in files.split("\0"):
         if entry:
             metadata, name = entry.split("\t", 1)
-            mode, kind, _, size = metadata.split()
-            if mode == "100644" and kind == "blob" and 0 < int(size) <= 5 * 1024 * 1024:
+            mode, kind, oid, size = metadata.split()
+            if mode not in ("100644", "100755") or kind != "blob":
+                problems[name] = "not a regular file (Git " + mode + ")"
+            elif not 0 < int(size) <= 5 * 1024 * 1024:
+                problems[name] = "expected 1 byte to 5 MiB, got " + size + " bytes"
+            elif mode == "100755":
+                executable[name] = oid
+                problems[name] = "executable (Git 100755), remove execute bits"
+            else:
                 entries.add(name)
 
     def qa_artifact_allowed(name):
@@ -542,15 +586,20 @@ def verify_reviewed_tree(workspace, run, tree, *, pr_ready=True):
             and path.suffix.lower() in extensions
         )
 
-    invalid = [name for name in sorted(latest_artifacts)
-               if not qa_artifact_allowed(name) or name not in entries]
+    invalid = []
+    copies = {}
+    previous = {name for step in qa_steps[:-1]
+                for name in (step.get("result") or {}).get("artifacts", [])}
+    for name in sorted(latest_artifacts):
+        if not qa_artifact_allowed(name):
+            invalid.append(name + ": use a supported file in this task's docs, e.g. script.sh.txt")
+        elif (name in executable and name not in previous and name.startswith(directory + "/qa/")
+              and Path(name).suffix.lower() in (".txt", ".log")):
+            copies[name] = executable[name]
+        elif name not in entries:
+            invalid.append(name + ": " + problems.get(name, "missing from Git candidate"))
     if invalid:
-        raise InvalidQAEvidence(
-            "QA attachments must be existing regular files under this task's documents, "
-            "use a publishable file type and fit within 5 MiB: " + ", ".join(invalid[:20])
-        )
-    if pr_ready and pr not in entries:
-        raise InvalidQAEvidence("Missing or invalid delivery document: " + pr)
+        raise InvalidQAEvidence("Invalid QA attachments: " + "; ".join(invalid[:20]))
     evidence = set()
     # Report can request additional QA for the same candidate. Retain evidence
     # already handed off against that review; a new review resets the scope.
@@ -576,6 +625,9 @@ def verify_reviewed_tree(workspace, run, tree, *, pr_ready=True):
             if status == "A" and pr in entries:
                 added_report.add(pr)
             continue
+        if new_mode == "100755" and status == "A" and name in copies:
+            added_evidence.add(name)
+            continue
         if new_mode == "100644" and status == "A" and name in evidence:
             added_evidence.add(name)
             continue
@@ -585,6 +637,12 @@ def verify_reviewed_tree(workspace, run, tree, *, pr_ready=True):
             "Reviewed source changed. Return through development, fixed tests and architecture review: "
             + ", ".join(changed[:20])
         )
+    if copies:
+        if not copies.keys() <= added_evidence:
+            raise InvalidQAEvidence("Previously reviewed evidence must not be executable (Git 100755)")
+        raise ExecutableQACopies(copies)
+    if pr_ready and pr not in entries:
+        raise InvalidQAEvidence("Missing or invalid delivery document: " + pr)
     if latest_artifacts.isdisjoint(added_evidence):
         raise InvalidQAEvidence(
             "Latest QA handoff has no new evidence for the reviewed candidate"
@@ -918,8 +976,16 @@ def main():
         if Path(run["workspace_path"]).resolve() != Path.cwd():
             raise ValueError("Run workspace and process directory differ")
         try:
-            verify_reviewed_tree(Path.cwd(), run, load_candidate_runtime().candidate_commit(),
-                                 pr_ready=args.operation == "check-reviewed")
+            candidate = load_candidate_runtime().candidate_commit
+            try:
+                verify_reviewed_tree(Path.cwd(), run, candidate(),
+                                     pr_ready=args.operation == "check-reviewed")
+            except ExecutableQACopies as error:
+                if args.operation != "check-qa":
+                    raise
+                for name, oid in error.copies.items():
+                    package_qa_text(Path.cwd(), name, oid)
+                verify_reviewed_tree(Path.cwd(), run, candidate(), pr_ready=False)
             check_publish_files(Path.cwd(), exclude_runtime=True)
         except (InvalidQAEvidence, ReviewedSourceChanged) as error:
             print(error)

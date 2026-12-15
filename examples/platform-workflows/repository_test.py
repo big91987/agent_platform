@@ -68,6 +68,105 @@ class RepositoryTest(unittest.TestCase):
         self.assertEqual(repo.run_tests(self.workspace, self.run, command, reviewed_source=True), 0)
         self.assertTrue(marker.is_file())
 
+    def qa_handoff(self, names):
+        self.run["previous_results"] = [
+            {"node_id": "code_review", "status": "completed", "connector_receipt": {
+                "exit_code": 0, "output": json.dumps({"candidate": repo.git(self.workspace, "rev-parse", "HEAD"),
+                    "exit_code": 0, "source_unchanged": True}),
+            }},
+            {"node_id": "qa", "status": "completed", "result": {"route": "next", "artifacts": names}},
+        ]
+
+    def check_qa(self, operation="check-qa"):
+        return subprocess.run(
+            [sys.executable, repo.__file__, operation], cwd=self.workspace,
+            input=json.dumps(self.run), text=True, capture_output=True,
+        )
+
+    def test_qa_packages_a_new_script_copy_as_data_and_rechecks_it(self):
+        name = repo.task_docs(self.run) + "/qa/round-8/proof.sh.txt"
+        f = self.workspace / name
+        f.parent.mkdir(parents=True)
+        data = b"#!/bin/sh\necho sample\n"
+        f.write_bytes(data)
+        f.chmod(0o750)
+        self.qa_handoff([name])
+        # The release guard cannot repair or publish an executable.
+        held = self.check_qa("check-reviewed")
+        self.assertEqual(held.returncode, 10, held.stderr)
+        self.assertIn("100755", held.stdout)
+        self.assertTrue(f.stat().st_mode & 0o111)
+        first = self.check_qa()
+        self.assertEqual(first.returncode, 0, first.stderr + first.stdout)
+        self.assertIn(name, first.stdout)
+        self.assertEqual(f.read_bytes(), data)
+        self.assertEqual(f.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(repo.git(self.workspace, "diff", "--cached", "--name-only"), "")
+        second = self.check_qa()
+        self.assertEqual(second.returncode, 0)
+        self.assertNotIn(name, second.stdout)
+        (f.parents[2] / "pr.md").write_text("Report\n")
+        self.assertEqual(self.check_qa("check-reviewed").returncode, 0)
+
+    def test_qa_rejects_unlisted_links_and_previously_reviewed_modes(self):
+        base = repo.task_docs(self.run) + "/qa/"
+        root = self.workspace / base
+        root.mkdir(parents=True)
+        proof = root / "proof.sh.txt"
+        original = self.root / "outside"
+        original.write_text("private fixture\n")
+        original.chmod(0o755)
+        self.qa_handoff([base + proof.name])
+        for link in (proof.symlink_to, proof.hardlink_to):
+            link(original)
+            result = self.check_qa()
+            self.assertEqual(result.returncode, 10, result.stderr)
+            self.assertIn(proof.name, result.stdout)
+            self.assertTrue(original.stat().st_mode & 0o111)
+            proof.unlink()
+        proof.write_text("reviewed evidence")
+        repo.git(self.workspace, "add", "--all")
+        repo.git(self.workspace, "commit", "-m", "prior evidence")
+        self.qa_handoff([base + proof.name])
+        proof.chmod(0o755)
+        self.assertEqual(self.check_qa().returncode, 10)
+        self.assertTrue(proof.stat().st_mode & 0o111)
+        proof.chmod(0o644)
+        f = root / "raw.sh"
+        f.write_text("example")
+        f.chmod(0o755)
+        self.qa_handoff([base + f.name])
+        rejected = self.check_qa()
+        self.assertEqual(rejected.returncode, 10)
+        self.assertIn(".txt", rejected.stdout)
+        self.assertTrue(f.stat().st_mode & 0o111)
+
+    def test_qa_never_repairs_other_changes_or_old_handoffs(self):
+        name = repo.task_docs(self.run) + "/qa/current/run.log"
+        proof = self.workspace / name
+        proof.parent.mkdir(parents=True)
+        proof.write_bytes(b"checked")
+        proof.chmod(0o755)
+        self.qa_handoff([name])
+        readme = self.workspace / "README.md"
+        original = readme.read_bytes()
+        readme.write_bytes(b"product edited")
+        self.assertEqual(self.check_qa().returncode, 10)
+        self.assertTrue(proof.stat().st_mode & 0o111)
+        readme.write_bytes(original)
+        steps = self.run["previous_results"]
+        steps.append(steps[-1])
+        self.assertEqual(self.check_qa().returncode, 10)
+        self.assertTrue(proof.stat().st_mode & 0o111)
+        steps.pop()
+        self.qa_handoff([name + ".missing.txt"])
+        self.assertEqual(self.check_qa().returncode, 10)
+        self.assertTrue(proof.stat().st_mode & 0o111)
+        self.qa_handoff([name])
+        self.assertEqual(self.check_qa().returncode, 0)
+        self.assertEqual(proof.read_bytes(), b"checked")
+        self.assertFalse(proof.stat().st_mode & 0o111)
+
     def test_fixed_tests_reuse_only_same_input_after_a_complete_pass(self):
         record = self.root / "checks"
         command = [sys.executable, "-c", (
