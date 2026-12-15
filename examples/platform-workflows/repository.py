@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from materials import install_material, verify_material
@@ -761,6 +762,7 @@ def failed_regression_for_recheck(run):
 
 def run_tests(workspace, run, command, base="main", *, reuse_pass=False,
               quick_command=None, incremental=False, reviewed_source=False):
+    started = time.monotonic()
     scope = "incremental" if incremental else (run.get("parameters") or {}).get("test_scope", "full")
     if scope not in ("quick", "full", "incremental") or (scope == "incremental" and not incremental):
         raise ValueError("Test scope must be quick or full")
@@ -808,12 +810,15 @@ def run_tests(workspace, run, command, base="main", *, reuse_pass=False,
         }
     digest = None
     if reuse_pass and not conflicts:
+        prepared = time.monotonic()
         digest, original = regression_input(
             workspace, run, command, change_context=change_context,
             previous=previous_regression(run), reviewed_source=reviewed_source,
         )
         print(json.dumps({
             "fixed_test_input": digest,
+            "preflight_ms": round((prepared - started) * 1000),
+            "fingerprint_ms": round((time.monotonic() - prepared) * 1000),
             "mode": "reused" if original else "executed",
             **({"test_scope": scope} if quick_command is not None or incremental else {}),
             **({"original_seq": original} if original else {}),
@@ -845,12 +850,19 @@ def run_tests(workspace, run, command, base="main", *, reuse_pass=False,
     for key in ("HARNESS_BASE_COMMIT", "HARNESS_TASK_DOCUMENTS"):
         environment.pop(key, None)
     environment.update(change_context)
+    launched = time.monotonic()
     code = subprocess.run(
         command, cwd=workspace, stdin=subprocess.DEVNULL, env=environment
     ).returncode
-    if code == 0 and digest:
-        after, _ = regression_input(workspace, run, command, change_context=change_context)
-        if after != digest:
+    if digest:
+        finished = time.monotonic()
+        timing = {"command_ms": round((finished - launched) * 1000)}
+        if code == 0:
+            after, _ = regression_input(workspace, run, command, change_context=change_context)
+            timing["recheck_ms"] = round((time.monotonic() - finished) * 1000)
+        # Timing is diagnostic only. It never changes input matching or the exit status.
+        print("\n" + json.dumps({"fixed_test_timing": timing}), flush=True)
+        if code == 0 and after != digest:
             raise ValueError("Fixed regression inputs changed during execution")
     return code
 

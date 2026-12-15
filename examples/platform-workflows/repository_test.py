@@ -136,7 +136,16 @@ class RepositoryTest(unittest.TestCase):
                     "exit_code": 0, "log": {"truncated": False}, "output": output}}
 
         first = verify()
+        lines = first["connector_receipt"]["output"].splitlines()
+        header, finish = json.loads(lines[0]), json.loads(lines[-1])
+        for field in ("preflight_ms", "fingerprint_ms"):
+            self.assertGreaterEqual(header[field], 0)
+        for field in ("command_ms", "recheck_ms"):
+            self.assertGreaterEqual(finish["fixed_test_timing"][field], 0)
         reused = verify(first)
+        reused_output = json.loads(reused["connector_receipt"]["output"])
+        self.assertIn("fingerprint_ms", reused_output)
+        self.assertNotIn("command_ms", reused_output)
         self.assertFalse(marker.exists())
         again = verify(first, reused)
         self.assertFalse(marker.exists())
@@ -155,6 +164,16 @@ class RepositoryTest(unittest.TestCase):
             broken = dict(reused["connector_receipt"], output=bad)
             verify(first, dict(reused, connector_receipt=broken))
             self.assertTrue(marker.exists())
+
+    def test_failed_fixed_command_reports_execution_without_a_success_recheck(self):
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream):
+            code = repo.run_tests(self.workspace, self.run, [sys.executable, "-c", "raise SystemExit(7)"],
+                                  reuse_pass=True)
+        self.assertEqual(code, 7)
+        timing = json.loads(stream.getvalue().splitlines()[-1])["fixed_test_timing"]
+        self.assertGreaterEqual(timing["command_ms"], 0)
+        self.assertNotIn("recheck_ms", timing)
 
     def test_fixed_tests_still_recheck_inputs_after_the_command(self):
         command = [sys.executable, "-c", 'from pathlib import Path; Path("README.md").write_text("mutated")']
