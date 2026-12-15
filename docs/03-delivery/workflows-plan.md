@@ -1,5 +1,7 @@
 # 平台内 Workflow 交付计划
 
+> 2026-12-15 第二轮五个需求已独立验收、合入并关单。提单至 PR 中位 8 分 58 秒，至合入中位 10 分 05 秒。五单没有达到 5 分钟，主要长延迟来自隔离 Git 和交付附件问题。修复已通过隔离验证，仍需观察同类实单。[逐单时间与历史复用](workflows-verification.md#delivery-rechecks-20261215) · [下一步](cc-role-workflow-plan.md#delivery-rechecks-20261215)。
+
 > 2026-12-15 已复核五单的重复测试。先补齐页面定向用例的导出与恢复验证，再减少研发和独立 QA 额外跑的公共旅程。保留固定回归和独立验收。见[改造与验收计划](cc-role-workflow-plan.md#repeat-tests-20261215)和[用时核对](workflows-verification.md#repeat-tests-20261215)。
 
 > 2026-12-15 完成 8797 五项真实需求实测，五单均已合入。提单至首次 PR 中位 14:08，至合入中位 17:10。5 分钟仍为优化目标。下一步跟踪研发重复验证、独立 QA 往返和并行合并冲突。最新模板已标准升级，实测使用其中间修订。详见[五项实测与回执](workflows-verification.md#latency-20261215)。
