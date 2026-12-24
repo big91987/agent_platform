@@ -32,10 +32,15 @@ func main() {
 	sandboxMemory := flag.Int("sandbox-memory-mib", 2048, "memory limit for new OpenSandbox environments in MiB")
 	sandboxCPU := flag.Int("sandbox-cpu", 2, "CPU limit for new OpenSandbox environments; 0 omits the CPU limit")
 	disableAgentTimeouts := flag.Bool("disable-agent-timeouts", false, "disable automatic Agent turn and continuation timeouts for this instance")
+	compactDB := flag.Bool("compact-db", false, "prune noisy ephemeral events, optionally prune aged verbose events, vacuum platform.db, and exit without starting the service")
+	pruneEventsDays := flag.Int("prune-events-days", 0, "with -compact-db, also prune verbose events from idle/terminal conversations older than this many days (0 keeps them)")
 	flag.Parse()
 	if *showVersion {
 		json.NewEncoder(os.Stdout).Encode(map[string]string{"version": platform.Version, "revision": platform.BuildRevision})
 		return
+	}
+	if *pruneEventsDays < 0 {
+		log.Fatal("prune-events-days must be nonnegative")
 	}
 	if *concurrency < 1 || *concurrency > 32 {
 		log.Fatal("concurrency must be between 1 and 32")
@@ -45,6 +50,18 @@ func main() {
 		log.Fatal(e)
 	}
 	defer s.Close()
+	if *compactDB {
+		report, err := s.CompactEvents(platform.EventCompactOptions{
+			PruneNoisySystem: true,
+			OlderThanDays:    *pruneEventsDays,
+			Vacuum:           true,
+		})
+		if err != nil {
+			log.Fatal(err)
+		}
+		json.NewEncoder(os.Stdout).Encode(report)
+		return
+	}
 	if *disableAgentTimeouts {
 		s.DisableAgentTimeouts()
 	}

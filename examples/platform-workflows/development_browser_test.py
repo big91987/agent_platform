@@ -343,3 +343,25 @@ class BrowserRuntimeTest(unittest.TestCase):
             (workspace / "package-lock.json").write_text("another lock")
             with self.assertRaisesRegex(ValueError, "dependencies changed"):
                 prepare_workspace(workspace, runtime)
+
+    def test_copy_node_modules_falls_back_cleanly_when_cow_clone_unavailable(self):
+        from browser_runtime import copy_node_modules
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            src = root / "src"
+            dst = root / "dst"
+            (src / "pkg").mkdir(parents=True)
+            (src / "pkg/index.js").write_text("module.exports = 1;")
+            (src / "link").symlink_to("pkg/index.js")
+
+            with patch(
+                "browser_runtime.subprocess.run",
+                return_value=subprocess.CompletedProcess(["cp"], 1),
+            ):
+                copy_node_modules(src, dst)
+
+            self.assertEqual((dst / "pkg/index.js").read_text(), "module.exports = 1;")
+            self.assertTrue((dst / "link").is_symlink())
+            (dst / "pkg/index.js").write_text("changed")
+            self.assertEqual((src / "pkg/index.js").read_text(), "module.exports = 1;")

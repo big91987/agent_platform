@@ -689,3 +689,84 @@ func TestClaudeDiagnosticsTextLogShowsNumericTimings(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeFiltersEphemeralThinkingTokensAndAvoidsDuplicateNative(t *testing.T) {
+	root := t.TempDir()
+	home := t.TempDir()
+	sessionDir := filepath.Join(home, "projects", "test")
+	if err := os.MkdirAll(sessionDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sessionDir, "native-session.jsonl"), []byte("{}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(root, "native")
+	script := `#!/bin/sh
+read -r init
+echo '{"type":"control_response","response":{"request_id":"initialize","subtype":"success"}}'
+read -r msg
+echo '{"type":"system","subtype":"init","model":"fixture"}'
+echo '{"type":"system","subtype":"thinking_tokens","estimated_tokens":1,"estimated_tokens_delta":1}'
+echo '{"type":"system","subtype":"thinking_tokens","estimated_tokens":2,"estimated_tokens_delta":1}'
+echo '{"type":"assistant","session_id":"native-session","message":{"id":"m1","content":[{"type":"tool_use","id":"call-1","name":"Bash","input":{"command":"pwd"}},{"type":"text","text":"done"}]}}'
+echo '{"type":"user","session_id":"native-session","message":{"id":"m2","content":[{"type":"tool_result","tool_use_id":"call-1","content":"huge-output"}]}}'
+echo '{"type":"result","session_id":"native-session","subtype":"success","is_error":false,"duration_ms":100,"duration_api_ms":50}'
+`
+	if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	x := Claude{Binary: binary}
+	var events []map[string]any
+	err := x.run(context.Background(), Conversation{ID: "c1"}, Message{ID: 1, Content: "hi"}, root, home, "native-session", nil, nil, nil, func(raw []byte) error {
+		var ev map[string]any
+		if err := json.Unmarshal(raw, &ev); err != nil {
+			return err
+		}
+		events = append(events, ev)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawSystemInit, sawToolStart, sawToolResult, sawClaudeAssistant, sawClaudeUser bool
+	for _, ev := range events {
+		kind, _ := ev["type"].(string)
+		switch kind {
+		case "claude.system":
+			native, _ := ev["native"].(map[string]any)
+			if native["subtype"] == "thinking_tokens" {
+				t.Fatal("ephemeral thinking_tokens event should not be emitted")
+			}
+			if native["subtype"] == "init" {
+				sawSystemInit = true
+			}
+		case "claude.assistant":
+			if ev["native"] == nil {
+				t.Fatal("claude.assistant lost native payload")
+			}
+			sawClaudeAssistant = true
+		case "claude.user":
+			if ev["native"] == nil {
+				t.Fatal("claude.user lost native payload")
+			}
+			sawClaudeUser = true
+		case "item.started":
+			if _, dup := ev["native"]; dup {
+				t.Fatal("item.started duplicated native payload already stored in claude.assistant")
+			}
+			sawToolStart = true
+		case "item.completed":
+			if _, dup := ev["native"]; dup {
+				t.Fatal("item.completed duplicated native payload already stored in claude.assistant/user")
+			}
+			item, _ := ev["item"].(map[string]any)
+			if item["type"] == "mcp_tool_call" {
+				sawToolResult = true
+			}
+		}
+	}
+	if !sawSystemInit || !sawClaudeAssistant || !sawClaudeUser || !sawToolStart || !sawToolResult {
+		t.Fatalf("missing expected events: init=%v assistant=%v user=%v start=%v result=%v",
+			sawSystemInit, sawClaudeAssistant, sawClaudeUser, sawToolStart, sawToolResult)
+	}
+}
