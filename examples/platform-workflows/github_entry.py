@@ -7,11 +7,13 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import urllib.parse
 from contextlib import ExitStack
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
 
@@ -611,13 +613,298 @@ def forward(
         return current
 
 
+TERMINAL_RUN_STATUSES = frozenset({"completed", "failed", "cancelled"})
+REGENERABLE_TEST_CACHE_DIRS = frozenset(
+    {
+        "gocache",
+        "go-build-cache",
+        "dev-cache",
+        "go-cache",
+        "dev-go",
+        "gotmp",
+        "dev-tmp",
+        "tmp",
+        "node-compile-cache",
+    }
+)
+
+
+def _dir_bytes(path):
+    total = 0
+    if path.is_symlink():
+        return 0
+    if path.is_file():
+        return path.stat().st_size
+    for dirpath, _, filenames in os.walk(path, followlinks=False):
+        for name in filenames:
+            entry = Path(dirpath) / name
+            try:
+                if not entry.is_symlink():
+                    total += entry.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def _is_git_ignored_untracked(workspace, relative):
+    if not (workspace / ".git").exists():
+        return False
+    ignored = subprocess.run(
+        ["git", "-C", str(workspace), "check-ignore", "--quiet", "--", relative],
+        capture_output=True,
+    )
+    if ignored.returncode != 0:
+        return False
+    tracked = subprocess.check_output(
+        ["git", "-C", str(workspace), "ls-files", "-z", "--", relative],
+        timeout=15,
+    )
+    return tracked == b""
+
+
+def strip_workspace_caches(workspace, *, dry_run=False):
+    """Remove regenerable, git-ignored build/dependency caches inside a task workspace."""
+    workspace = Path(workspace)
+    removed = []
+    freed_bytes = 0
+    for name in ("node_modules", "bin"):
+        target = workspace / name
+        if (
+            target.is_dir()
+            and not target.is_symlink()
+            and _is_git_ignored_untracked(workspace, name)
+        ):
+            size = _dir_bytes(target)
+            if not dry_run:
+                shutil.rmtree(target)
+            removed.append(name)
+            freed_bytes += size
+    test_results = workspace / "test-results"
+    if (
+        test_results.is_dir()
+        and not test_results.is_symlink()
+        and _is_git_ignored_untracked(workspace, "test-results")
+    ):
+        for dirpath, dirnames, _ in os.walk(test_results, topdown=True):
+            for name in list(dirnames):
+                if name in REGENERABLE_TEST_CACHE_DIRS:
+                    target = Path(dirpath) / name
+                    if target.is_symlink():
+                        dirnames.remove(name)
+                        continue
+                    size = _dir_bytes(target)
+                    rel = str(target.relative_to(workspace))
+                    if not dry_run:
+                        shutil.rmtree(target)
+                    removed.append(rel)
+                    freed_bytes += size
+                    dirnames.remove(name)
+    return {"removed": removed, "freed_bytes": freed_bytes}
+
+
+def _all_workflow_runs(client, workflow_id=""):
+    runs = []
+    before = ""
+    while True:
+        page = client.workflow_runs(workflow_id=workflow_id, before=before)
+        if not page:
+            break
+        runs.extend(page)
+        if len(page) < 200:
+            break
+        next_before = page[-1].get("id", "")
+        if not next_before or next_before == before:
+            break
+        before = next_before
+    return runs
+
+
+def _parse_timestamp(value):
+    if not value:
+        return datetime.fromtimestamp(0, tz=timezone.utc)
+    text = value[:-1] + "+00:00" if value.endswith("Z") else value
+    parsed = datetime.fromisoformat(text)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def prune_workspaces(
+    config,
+    client,
+    *,
+    strip_caches_only=False,
+    keep_latest=5,
+    older_than_days=0,
+    dry_run=False,
+    allow_unpushed=False,
+    now=None,
+):
+    """Safely strip regenerable caches or prune terminal github-issue-* workspaces."""
+    if keep_latest < 0 or older_than_days < 0:
+        raise ValueError("keep_latest and older_than_days must be nonnegative")
+    root = Path(config["workspace_root"]).resolve(strict=True)
+    runs_by_workspace = {}
+    for run in _all_workflow_runs(client):
+        ws_path = run.get("workspace_path") or run.get("workspace") or ""
+        if not ws_path:
+            continue
+        try:
+            resolved = str(Path(ws_path).resolve())
+        except OSError:
+            continue
+        runs_by_workspace.setdefault(resolved, []).append(run)
+
+    cutoff = (
+        (now or datetime.now(tz=timezone.utc)) - timedelta(days=older_than_days)
+        if older_than_days > 0
+        else None
+    )
+    candidates = []
+    skipped = []
+    for entry in sorted(root.iterdir()):
+        if not entry.name.startswith("github-issue-"):
+            continue
+        if entry.is_symlink() or not entry.is_dir():
+            skipped.append({"workspace": entry.name, "reason": "not_a_directory"})
+            continue
+        resolved = entry.resolve()
+        if not resolved.is_relative_to(root):
+            skipped.append({"workspace": entry.name, "reason": "escapes_root"})
+            continue
+        runs = runs_by_workspace.get(str(resolved), [])
+        if not runs:
+            skipped.append({"workspace": entry.name, "reason": "untracked_by_platform"})
+            continue
+        statuses = {r.get("status", "") for r in runs}
+        if not statuses.issubset(TERMINAL_RUN_STATUSES):
+            skipped.append(
+                {
+                    "workspace": entry.name,
+                    "reason": "non_terminal_run",
+                    "statuses": sorted(statuses),
+                }
+            )
+            continue
+        latest_updated = max(
+            _parse_timestamp(r.get("updated_at") or r.get("updated") or "")
+            for r in runs
+        )
+        candidates.append((latest_updated, entry))
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    stripped = []
+    pruned = []
+    total_freed = 0
+
+    for index, (updated_at, directory) in enumerate(candidates):
+        if strip_caches_only or index < keep_latest:
+            result = strip_workspace_caches(directory, dry_run=dry_run)
+            if result["removed"]:
+                stripped.append({"workspace": directory.name, **result})
+                total_freed += result["freed_bytes"]
+            continue
+        if cutoff is not None and updated_at >= cutoff:
+            result = strip_workspace_caches(directory, dry_run=dry_run)
+            if result["removed"]:
+                stripped.append({"workspace": directory.name, **result})
+                total_freed += result["freed_bytes"]
+            continue
+        if (directory / ".git").exists():
+            dirty = subprocess.check_output(
+                ["git", "-C", str(directory), "status", "--porcelain"],
+                text=True,
+                timeout=15,
+            ).strip()
+            if dirty:
+                skipped.append({"workspace": directory.name, "reason": "dirty_git"})
+                continue
+            if not allow_unpushed:
+                unpushed = subprocess.check_output(
+                    [
+                        "git",
+                        "-C",
+                        str(directory),
+                        "log",
+                        "--branches",
+                        "--not",
+                        "--remotes",
+                        "--oneline",
+                    ],
+                    text=True,
+                    timeout=15,
+                ).strip()
+                if unpushed:
+                    skipped.append(
+                        {"workspace": directory.name, "reason": "unpushed_commits"}
+                    )
+                    continue
+        size = _dir_bytes(directory)
+        if not dry_run:
+            shutil.rmtree(directory)
+        pruned.append({"workspace": directory.name, "freed_bytes": size})
+        total_freed += size
+
+    return {
+        "dry_run": dry_run,
+        "pruned": pruned,
+        "stripped": stripped,
+        "skipped": skipped,
+        "freed_bytes": total_freed,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--legacy-config")
     parser.add_argument("--claude-config")
+    parser.add_argument(
+        "--prune-workspaces",
+        action="store_true",
+        help="Safely strip caches or prune terminal github-issue-* workspaces instead of forwarding a GitHub event",
+    )
+    parser.add_argument(
+        "--strip-caches-only",
+        action="store_true",
+        help="With --prune-workspaces, only remove regenerable git-ignored caches while keeping workspace checkouts",
+    )
+    parser.add_argument(
+        "--keep-latest",
+        type=int,
+        default=5,
+        help="With --prune-workspaces, retain this many most recently updated terminal workspaces",
+    )
+    parser.add_argument(
+        "--older-than-days",
+        type=int,
+        default=0,
+        help="With --prune-workspaces, only delete workspaces older than this many days (0 ignores age)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="With --prune-workspaces, report actions without deleting files",
+    )
+    parser.add_argument(
+        "--allow-unpushed",
+        action="store_true",
+        help="With --prune-workspaces, allow pruning clean terminal workspaces that contain local unpushed commits",
+    )
     args = parser.parse_args()
     config = json.loads(args.config.read_text())
+    if args.prune_workspaces:
+        token = Path(config["token_file"]).read_text().strip()
+        client = Client(config["base_url"], token, timeout=60)
+        report = prune_workspaces(
+            config,
+            client,
+            strip_caches_only=args.strip_caches_only,
+            keep_latest=args.keep_latest,
+            older_than_days=args.older_than_days,
+            dry_run=args.dry_run,
+            allow_unpushed=args.allow_unpushed,
+        )
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return
     if "retired_through_issue" in config:
         raise ValueError("The legacy entry is retired")
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())

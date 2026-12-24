@@ -495,6 +495,9 @@ func (x *Claude) run(ctx context.Context, c Conversation, m Message, workspace, 
 			return errors.New("Claude native session identity changed")
 		}
 		diagnostics.event(kind, event)
+		if isEphemeralClaudeEvent(kind, event) {
+			continue
+		}
 		native := payload(raw)
 		if err = emit(map[string]any{"type": "claude." + kind, "native": native}); err != nil {
 			return err
@@ -530,7 +533,7 @@ func (x *Claude) run(ctx context.Context, c Conversation, m Message, workspace, 
 					default:
 						continue
 					}
-					if err = emit(map[string]any{"type": typ, "item": item, "native": native}); err != nil {
+					if err = emit(map[string]any{"type": typ, "item": item}); err != nil {
 						return err
 					}
 				}
@@ -563,6 +566,21 @@ func (x *Claude) run(ctx context.Context, c Conversation, m Message, workspace, 
 	}
 	return nil
 }
+
+// Ephemeral per-token thinking counters emitted by Claude Code carry no
+// user-visible content or tool state and can produce millions of SQLite rows
+// in long runs.
+func isEphemeralClaudeEvent(kind string, event map[string]json.RawMessage) bool {
+	if kind != "system" {
+		return false
+	}
+	var subtype string
+	if json.Unmarshal(event["subtype"], &subtype) != nil {
+		return false
+	}
+	return subtype == "thinking_tokens"
+}
+
 func claudeToolDecision(c Conversation, plugin, name string, input json.RawMessage) (bool, bool) {
 	if name == "Skill" {
 		var request struct {

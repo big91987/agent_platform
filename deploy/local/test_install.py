@@ -246,3 +246,23 @@ class InstallTest(unittest.TestCase):
                 recovered = root / "previous-builds" / m.digest(b"drift")
                 self.assertEqual((recovered / "agent-platform").read_bytes(), b"drift")
                 self.assertEqual(binary.read_bytes(), b"new")
+
+    def test_prune_previous_builds_keeps_newest_and_protected(self):
+        m = load("install")
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            prev = root / "previous-builds"
+            prev.mkdir()
+            dirs = []
+            for idx, name in enumerate(("b1", "b2", "b3", "b4", "b5")):
+                entry = prev / name
+                entry.mkdir()
+                (entry / "agent-platform").write_bytes(b"x")
+                ts = 1_700_000_000 + idx * 10
+                os.utime(entry, (ts, ts))
+                dirs.append(entry)
+
+            removed = m.prune_previous_builds(root, keep=2, protected=dirs[0])
+            self.assertEqual(sorted(removed), ["b2", "b3", "b4"])
+            remaining = sorted(p.name for p in prev.iterdir())
+            self.assertEqual(remaining, ["b1", "b5"])

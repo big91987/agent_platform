@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -197,6 +198,20 @@ def record_workspace_installation(record, runtime):
         staging.replace(record)
 
 
+def copy_node_modules(source, destination):
+    """Clone node_modules with copy-on-write on macOS APFS, falling back to a regular copy."""
+    if sys.platform == "darwin":
+        result = subprocess.run(
+            ["cp", "-cRp", str(source), str(destination)],
+            capture_output=True,
+        )
+        if result.returncode == 0:
+            return
+        if destination.exists() or destination.is_symlink():
+            shutil.rmtree(destination, ignore_errors=True)
+    shutil.copytree(source, destination, symlinks=True)
+
+
 def prepare_workspace(workspace, anchor):
     runtime = prepared_runtime(anchor, project_packages(workspace))
     check_runtime(runtime)
@@ -256,7 +271,7 @@ def prepare_workspace(workspace, anchor):
     ) as directory:
         backup = Path(directory) / "previous"
         staging = Path(directory) / "node_modules"
-        shutil.copytree(runtime / "node_modules", staging, symlinks=True)
+        copy_node_modules(runtime / "node_modules", staging)
         (staging / marker.name).write_text(runtime.name)
         if exists:
             target.rename(backup)

@@ -905,6 +905,176 @@ class MaterialEntryTest(unittest.TestCase):
                     json.loads(original.kwargs["parameters"]["material"]), descriptor
                 )
 
+    def test_prune_workspaces_strips_caches_and_protects_active_dirty_unpushed(self):
+        import subprocess
+        from datetime import datetime, timezone
+
+        from github_entry import prune_workspaces
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            origin = root / "origin.git"
+            subprocess.run(
+                ["git", "init", "--bare", "--quiet", str(origin)], check=True
+            )
+            seed = root / "seed"
+            subprocess.run(
+                ["git", "clone", "--quiet", str(origin), str(seed)], check=True
+            )
+            subprocess.run(
+                ["git", "-C", str(seed), "config", "user.email", "t@e.invalid"],
+                check=True,
+            )
+            subprocess.run(
+                ["git", "-C", str(seed), "config", "user.name", "Test"], check=True
+            )
+            (seed / ".gitignore").write_text("node_modules/\nbin/\ntest-results/\n")
+            (seed / "app.txt").write_text("v1\n")
+            subprocess.run(
+                ["git", "-C", str(seed), "add", ".gitignore", "app.txt"], check=True
+            )
+            subprocess.run(
+                ["git", "-C", str(seed), "commit", "-q", "-m", "init"], check=True
+            )
+            subprocess.run(
+                ["git", "-C", str(seed), "push", "--quiet", "origin", "HEAD:main"],
+                check=True,
+            )
+
+            work = root / "workspaces"
+            work.mkdir()
+
+            def make_ws(name, *, dirty=False, unpushed=False):
+                ws = work / name
+                subprocess.run(
+                    [
+                        "git",
+                        "clone",
+                        "--quiet",
+                        "--branch",
+                        "main",
+                        str(origin),
+                        str(ws),
+                    ],
+                    check=True,
+                )
+                subprocess.run(
+                    ["git", "-C", str(ws), "config", "user.email", "t@e.invalid"],
+                    check=True,
+                )
+                subprocess.run(
+                    ["git", "-C", str(ws), "config", "user.name", "Test"], check=True
+                )
+                (ws / "node_modules/pkg").mkdir(parents=True)
+                (ws / "node_modules/pkg/a.js").write_text("x" * 2048)
+                (ws / "bin").mkdir()
+                (ws / "bin/app").write_bytes(b"bin" * 256)
+                (ws / "test-results/qa/gocache").mkdir(parents=True)
+                (ws / "test-results/qa/gocache/obj").write_bytes(b"o" * 1024)
+                (ws / "test-results/qa/report.log").write_text("keep-me")
+                if unpushed:
+                    (ws / "app.txt").write_text("unpushed\n")
+                    subprocess.run(
+                        ["git", "-C", str(ws), "commit", "-aq", "-m", "local"],
+                        check=True,
+                    )
+                if dirty:
+                    (ws / "app.txt").write_text("dirty\n")
+                return ws
+
+            ws_newest = make_ws("github-issue-1")
+            ws_old_clean = make_ws("github-issue-2")
+            ws_old_dirty = make_ws("github-issue-3", dirty=True)
+            ws_old_unpushed = make_ws("github-issue-4", unpushed=True)
+            ws_running = make_ws("github-issue-5")
+            ws_untracked = make_ws("github-issue-6")
+
+            runs = [
+                {
+                    "id": "r1",
+                    "status": "completed",
+                    "workspace_path": str(ws_newest),
+                    "updated_at": "2026-12-20T00:00:00Z",
+                },
+                {
+                    "id": "r2",
+                    "status": "completed",
+                    "workspace_path": str(ws_old_clean),
+                    "updated_at": "2026-12-01T00:00:00Z",
+                },
+                {
+                    "id": "r3",
+                    "status": "completed",
+                    "workspace_path": str(ws_old_dirty),
+                    "updated_at": "2026-12-02T00:00:00Z",
+                },
+                {
+                    "id": "r4",
+                    "status": "failed",
+                    "workspace_path": str(ws_old_unpushed),
+                    "updated_at": "2026-12-03T00:00:00Z",
+                },
+                {
+                    "id": "r5",
+                    "status": "running",
+                    "workspace_path": str(ws_running),
+                    "updated_at": "2026-12-01T00:00:00Z",
+                },
+            ]
+
+            class FakeClient:
+                def workflow_runs(self, *, workflow_id="", before=""):
+                    return runs if not before else []
+
+            config = {"workspace_root": str(work)}
+            now = datetime(2026, 12, 24, tzinfo=timezone.utc)
+
+            # Dry run makes no mutations.
+            dry = prune_workspaces(
+                config,
+                FakeClient(),
+                keep_latest=1,
+                older_than_days=7,
+                dry_run=True,
+                now=now,
+            )
+            self.assertEqual(
+                [x["workspace"] for x in dry["pruned"]], ["github-issue-2"]
+            )
+            self.assertTrue(ws_old_clean.exists())
+            self.assertTrue((ws_newest / "node_modules").exists())
+
+            # Real run: keeps newest (strips its caches while preserving qa log),
+            # prunes old clean, skips dirty/unpushed/running/untracked.
+            report = prune_workspaces(
+                config,
+                FakeClient(),
+                keep_latest=1,
+                older_than_days=7,
+                dry_run=False,
+                now=now,
+            )
+            self.assertEqual(
+                [x["workspace"] for x in report["pruned"]], ["github-issue-2"]
+            )
+            self.assertFalse(ws_old_clean.exists())
+            self.assertTrue(ws_newest.exists())
+            self.assertFalse((ws_newest / "node_modules").exists())
+            self.assertFalse((ws_newest / "bin").exists())
+            self.assertFalse((ws_newest / "test-results/qa/gocache").exists())
+            self.assertEqual(
+                (ws_newest / "test-results/qa/report.log").read_text(), "keep-me"
+            )
+            self.assertTrue(ws_old_dirty.exists())
+            self.assertTrue(ws_old_unpushed.exists())
+            self.assertTrue((ws_running / "node_modules").exists())
+            self.assertTrue((ws_untracked / "node_modules").exists())
+            reasons = {x["workspace"]: x["reason"] for x in report["skipped"]}
+            self.assertEqual(reasons["github-issue-3"], "dirty_git")
+            self.assertEqual(reasons["github-issue-4"], "unpushed_commits")
+            self.assertEqual(reasons["github-issue-5"], "non_terminal_run")
+            self.assertEqual(reasons["github-issue-6"], "untracked_by_platform")
+
 
 if __name__ == "__main__":
     unittest.main()

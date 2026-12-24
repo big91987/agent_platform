@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import plistlib
+import shutil
 import socket
 import subprocess
 import sys
@@ -83,6 +84,30 @@ def restart(target):
     subprocess.run(["launchctl", "kickstart", "-k", target], check=True, timeout=30)
 
 
+def prune_previous_builds(root, keep, protected):
+    """Retain at most `keep` most recent build backups while always keeping `protected`."""
+    if keep <= 0:
+        return []
+    container = root / "previous-builds"
+    if not container.is_dir() or container.is_symlink():
+        return []
+    entries = [p for p in container.iterdir() if p.is_dir() and not p.is_symlink()]
+    entries.sort(key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True)
+    retained = set()
+    if protected is not None:
+        retained.add(protected.name)
+    for entry in entries:
+        if len(retained) >= keep:
+            break
+        retained.add(entry.name)
+    removed = []
+    for entry in entries:
+        if entry.name not in retained:
+            shutil.rmtree(entry)
+            removed.append(entry.name)
+    return removed
+
+
 def upgrade(
     root,
     source,
@@ -93,6 +118,7 @@ def upgrade(
     plist,
     expected_installed_digest=None,
     agent_timeouts=None,
+    keep_previous_builds=3,
 ):
     config_path = root / "instance.json"
     config = read_private(config_path)
@@ -174,6 +200,7 @@ def upgrade(
         if loaded:
             restart(target)
         raise
+    prune_previous_builds(root, keep_previous_builds, backup)
     return True
 
 
@@ -198,8 +225,16 @@ def main():
         "--expect-installed-sha256",
         help="Exact SHA-256 of an independently verified installed binary when the recorded digest is stale",
     )
+    p.add_argument(
+        "--keep-previous-builds",
+        type=int,
+        default=3,
+        help="Maximum number of historical builds to retain in previous-builds after upgrade (0 keeps all)",
+    )
 
     args = p.parse_args()
+    if args.keep_previous_builds < 0:
+        p.error("--keep-previous-builds must be nonnegative")
     if args.expect_installed_sha256 and not args.upgrade:
         p.error("--expect-installed-sha256 requires --upgrade")
     if (
@@ -231,6 +266,7 @@ def main():
             plist,
             args.expect_installed_sha256,
             args.agent_timeouts,
+            args.keep_previous_builds,
         )
         print(
             json.dumps(
