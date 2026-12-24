@@ -727,6 +727,90 @@ def _parse_timestamp(value):
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
+def _known_cache_commits(config):
+    state_root = config.get("state_root")
+    if not state_root:
+        return set()
+    cache = Path(state_root) / "checkout.git"
+    if not cache.is_dir() or cache.is_symlink():
+        return set()
+    base = config.get("base", "main")
+    result = subprocess.run(
+        ["git", "--git-dir", str(cache), "rev-list", base],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if result.returncode != 0:
+        return set()
+    return set(result.stdout.splitlines())
+
+
+def _published_heads_for_runs(client, runs):
+    heads = set()
+    if not hasattr(client, "workflow_run"):
+        return heads
+    for run in runs:
+        run_id = run.get("id")
+        if not run_id:
+            continue
+        try:
+            detail = client.workflow_run(run_id)
+        except (APIError, ConnectionError, OSError, ValueError):
+            continue
+        for step in detail.get("steps", []):
+            receipt = step.get("connector_receipt") or {}
+            if receipt.get("exit_code") != 0:
+                continue
+            raw_output = receipt.get("output") or ""
+            if not raw_output:
+                continue
+            try:
+                parsed = json.loads(raw_output)
+            except ValueError:
+                continue
+            if isinstance(parsed, dict) and parsed.get("pushed") is True:
+                head = parsed.get("head")
+                if isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}", head):
+                    heads.add(head)
+    return heads
+
+
+def _has_unpushed_commits(directory, runs, client, cache_commits):
+    unpushed = subprocess.check_output(
+        [
+            "git",
+            "-C",
+            str(directory),
+            "log",
+            "--branches",
+            "--not",
+            "--remotes",
+            "--format=%H",
+        ],
+        text=True,
+        stderr=subprocess.DEVNULL,
+        timeout=15,
+    ).splitlines()
+    remaining = [sha for sha in unpushed if sha and sha not in cache_commits]
+    if not remaining:
+        return False
+    published = _published_heads_for_runs(client, runs)
+    if not published:
+        return True
+    covered = set(published)
+    for head in published:
+        rev = subprocess.run(
+            ["git", "-C", str(directory), "rev-list", head],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if rev.returncode == 0:
+            covered.update(rev.stdout.splitlines())
+    return any(sha not in covered for sha in remaining)
+
+
 def prune_workspaces(
     config,
     client,
@@ -753,6 +837,7 @@ def prune_workspaces(
             continue
         runs_by_workspace.setdefault(resolved, []).append(run)
 
+    cache_commits = _known_cache_commits(config)
     cutoff = (
         (now or datetime.now(tz=timezone.utc)) - timedelta(days=older_than_days)
         if older_than_days > 0
@@ -788,14 +873,14 @@ def prune_workspaces(
             _parse_timestamp(r.get("updated_at") or r.get("updated") or "")
             for r in runs
         )
-        candidates.append((latest_updated, entry))
+        candidates.append((latest_updated, entry, runs))
 
     candidates.sort(key=lambda item: item[0], reverse=True)
     stripped = []
     pruned = []
     total_freed = 0
 
-    for index, (updated_at, directory) in enumerate(candidates):
+    for index, (updated_at, directory, runs) in enumerate(candidates):
         if strip_caches_only or index < keep_latest:
             result = strip_workspace_caches(directory, dry_run=dry_run)
             if result["removed"]:
@@ -809,34 +894,30 @@ def prune_workspaces(
                 total_freed += result["freed_bytes"]
             continue
         if (directory / ".git").exists():
-            dirty = subprocess.check_output(
-                ["git", "-C", str(directory), "status", "--porcelain"],
-                text=True,
-                timeout=15,
-            ).strip()
-            if dirty:
-                skipped.append({"workspace": directory.name, "reason": "dirty_git"})
-                continue
-            if not allow_unpushed:
-                unpushed = subprocess.check_output(
-                    [
-                        "git",
-                        "-C",
-                        str(directory),
-                        "log",
-                        "--branches",
-                        "--not",
-                        "--remotes",
-                        "--oneline",
-                    ],
-                    text=True,
-                    timeout=15,
-                ).strip()
-                if unpushed:
+            try:
+                status_lines = [
+                    line
+                    for line in subprocess.check_output(
+                        ["git", "-C", str(directory), "status", "--porcelain"],
+                        text=True,
+                        stderr=subprocess.DEVNULL,
+                        timeout=15,
+                    ).splitlines()
+                    if line.strip() and not line.startswith("?? workflow-output/")
+                ]
+                if status_lines:
+                    skipped.append({"workspace": directory.name, "reason": "dirty_git"})
+                    continue
+                if not allow_unpushed and _has_unpushed_commits(
+                    directory, runs, client, cache_commits
+                ):
                     skipped.append(
                         {"workspace": directory.name, "reason": "unpushed_commits"}
                     )
                     continue
+            except subprocess.CalledProcessError:
+                skipped.append({"workspace": directory.name, "reason": "git_error"})
+                continue
         size = _dir_bytes(directory)
         if not dry_run:
             shutil.rmtree(directory)

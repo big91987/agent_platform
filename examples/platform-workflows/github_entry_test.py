@@ -986,6 +986,12 @@ class MaterialEntryTest(unittest.TestCase):
             ws_old_clean = make_ws("github-issue-2")
             ws_old_dirty = make_ws("github-issue-3", dirty=True)
             ws_old_unpushed = make_ws("github-issue-4", unpushed=True)
+            ws_old_published = make_ws("github-issue-7", unpushed=True)
+            (ws_old_published / "workflow-output/r7").mkdir(parents=True)
+            (ws_old_published / "workflow-output/r7/cmd.log").write_text("log")
+            published_head = subprocess.check_output(
+                ["git", "-C", str(ws_old_published), "rev-parse", "HEAD"], text=True
+            ).strip()
             ws_running = make_ws("github-issue-5")
             ws_untracked = make_ws("github-issue-6")
 
@@ -1015,6 +1021,12 @@ class MaterialEntryTest(unittest.TestCase):
                     "updated_at": "2026-12-03T00:00:00Z",
                 },
                 {
+                    "id": "r7",
+                    "status": "completed",
+                    "workspace_path": str(ws_old_published),
+                    "updated_at": "2026-12-04T00:00:00Z",
+                },
+                {
                     "id": "r5",
                     "status": "running",
                     "workspace_path": str(ws_running),
@@ -1025,6 +1037,24 @@ class MaterialEntryTest(unittest.TestCase):
             class FakeClient:
                 def workflow_runs(self, *, workflow_id="", before=""):
                     return runs if not before else []
+
+                def workflow_run(self, run_id):
+                    if run_id == "r7":
+                        return {
+                            "id": "r7",
+                            "steps": [
+                                {
+                                    "node_id": "publish",
+                                    "connector_receipt": {
+                                        "exit_code": 0,
+                                        "output": json.dumps(
+                                            {"head": published_head, "pushed": True}
+                                        ),
+                                    },
+                                }
+                            ],
+                        }
+                    return {"id": run_id, "steps": []}
 
             config = {"workspace_root": str(work)}
             now = datetime(2026, 12, 24, tzinfo=timezone.utc)
@@ -1039,13 +1069,15 @@ class MaterialEntryTest(unittest.TestCase):
                 now=now,
             )
             self.assertEqual(
-                [x["workspace"] for x in dry["pruned"]], ["github-issue-2"]
+                sorted(x["workspace"] for x in dry["pruned"]),
+                ["github-issue-2", "github-issue-7"],
             )
             self.assertTrue(ws_old_clean.exists())
+            self.assertTrue(ws_old_published.exists())
             self.assertTrue((ws_newest / "node_modules").exists())
 
             # Real run: keeps newest (strips its caches while preserving qa log),
-            # prunes old clean, skips dirty/unpushed/running/untracked.
+            # prunes old clean and published-with-workflow-output, skips dirty/unpushed/running/untracked.
             report = prune_workspaces(
                 config,
                 FakeClient(),
@@ -1055,9 +1087,11 @@ class MaterialEntryTest(unittest.TestCase):
                 now=now,
             )
             self.assertEqual(
-                [x["workspace"] for x in report["pruned"]], ["github-issue-2"]
+                sorted(x["workspace"] for x in report["pruned"]),
+                ["github-issue-2", "github-issue-7"],
             )
             self.assertFalse(ws_old_clean.exists())
+            self.assertFalse(ws_old_published.exists())
             self.assertTrue(ws_newest.exists())
             self.assertFalse((ws_newest / "node_modules").exists())
             self.assertFalse((ws_newest / "bin").exists())
